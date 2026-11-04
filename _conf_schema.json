@@ -1,230 +1,431 @@
 {
-  "enable_gif": {
-    "description": "GIF 阅读",
-    "type": "bool",
-    "hint": "开启后，收到动图会自动抽帧拼成带时间戳的宫格图给模型看，并在文字里附带帧数/时长/循环次数。关闭则完全不管 GIF。",
-    "default": true
+  "basic": {
+    "type": "object",
+    "description": "基础开关",
+    "hint": "日常用到的总开关放这里。",
+    "items": {
+      "enable_video": {
+        "description": "视频阅读",
+        "type": "bool",
+        "hint": "开启后，收到视频会自动按画面变化分选帧、拼成带时间戳的宫格图给模型看。AstrBot 原生对视频只给模型一个文件路径文本，模型其实看不到画面。",
+        "default": true
+      },
+      "enable_link_parse": {
+        "description": "B 站 / 抖音链接解析",
+        "type": "bool",
+        "hint": "开启后，消息里出现 B 站/抖音视频链接（b23.tv、bilibili.com、v.douyin.com 等）会由插件内置的解析器（core/bili.py、core/douyin.py）下载到本地，再按同样方式抽帧理解。不依赖任何其他插件。",
+        "default": true
+      },
+      "send_link_video": {
+        "description": "解析完把视频发到群里",
+        "type": "bool",
+        "default": true,
+        "hint": "链接解析成功后，把下载到的视频作为一条视频消息发到当前会话，群友也能直接看。关掉则只下载到本地、抽帧给模型看，不往群里发。"
+      },
+      "auto_inject": {
+        "description": "自动注入（无需模型调用工具）",
+        "type": "bool",
+        "hint": "开启后，用户发来的视频在请求模型之前就被插件处理好，模型直接看到画面。关闭后只能靠模型主动调用 read_video 工具。",
+        "default": true
+      }
+    }
   },
-  "enable_video": {
-    "description": "视频阅读",
-    "type": "bool",
-    "hint": "开启后，收到视频会自动按画面变化分选帧、拼成带时间戳的宫格图给模型看。AstrBot 原生对视频只给模型一个文件路径文本，模型其实看不到画面。",
-    "default": true
+  "links": {
+    "type": "object",
+    "description": "链接解析",
+    "hint": "B 站 / 抖音链接的下载与转发设置。",
+    "items": {
+      "link_timeout": {
+        "description": "链接解析超时（秒）",
+        "type": "int",
+        "slider": {"min": 10, "max": 600, "step": 10},
+        "default": 90,
+        "hint": "从识别链接到视频文件落地的最长等待时间，包含解析和下载。视频越大、网速越慢，需要给得越多。"
+      },
+      "link_quality": {
+        "description": "B 站下载清晰度",
+        "type": "string",
+        "options": [
+          "360p",
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "480p",
+        "hint": "B 站未登录通常最高只能拿到 480P，选更高也会自动退回实际可用的最高流。抖音不受此项影响（总是拿无水印的最佳流）。视频理解只抽帧看图，480P 一般够用。"
+      },
+      "link_max_mb": {
+        "description": "单条链接视频大小上限（MB）",
+        "type": "int",
+        "slider": {"min": 10, "max": 500, "step": 10},
+        "default": 80,
+        "hint": "下载超过这个大小会中止并提示。服务器内存和磁盘都有限，不建议超过 200。"
+      },
+      "link_max_minutes": {
+        "description": "单条链接视频时长上限（分钟）",
+        "type": "string",
+        "options": [
+          "1",
+          "3",
+          "5",
+          "10",
+          "20",
+          "30"
+        ],
+        "default": "10",
+        "hint": "超过这个时长的视频不下载，直接提示太长（避免下十分钟的视频只为看两秒）。"
+      },
+      "bili_cookies": {
+        "description": "B 站 cookies（可选）",
+        "type": "text",
+        "default": "",
+        "hint": "形如 SESSDATA=xxx; bili_jct=yyy。不填也能下公开视频（一般 480P）；填了才能拿 720P/1080P 和高码率流。留空即可。"
+      },
+      "douyin_cookies": {
+        "description": "抖音 cookies（可选）",
+        "type": "text",
+        "default": "",
+        "hint": "一般留空：插件会自动领匿名 ttwid。只有频繁被验证时才需要把浏览器里的 cookie 贴进来（ttwid=...; msToken=...）。"
+      }
+    }
   },
-  "enable_link_parse": {
-    "description": "B 站 / 抖音链接解析",
-    "type": "bool",
-    "hint": "开启后，消息里出现 B 站/抖音视频链接（b23.tv、bilibili.com、v.douyin.com 等）会由插件内置的解析器（core/bili.py、core/douyin.py）下载到本地，再按同样方式抽帧理解。不依赖任何其他插件；若同时装了「万能解析器」，建议把它对 B 站/抖音的解析关掉，避免同一条链接下载两次。",
-    "default": true
+  "video": {
+    "type": "object",
+    "description": "视频抽帧",
+    "hint": "选帧模式、阈值与预算；单值选「跟随精度档位」时由 quality_tier 决定。",
+    "items": {
+      "quality_tier": {
+        "description": "视频精度档位",
+        "type": "string",
+        "options": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "labels": [
+          "低（省资源，默认）",
+          "中（平衡）",
+          "高（最清晰）"
+        ],
+        "default": "low",
+        "hint": "一档决定解码帧率、打分尺寸、最多帧数、宫格排法、图片边长、时长上限和超时。low 适合群聊随手转的短视频；medium 适合 15 分钟内的讲解；high 适合 30 分钟内、需要看清细节的视频。下面的单值配置选「跟随精度档位」时就用这一档的预设。"
+      },
+      "select_mode": {
+        "description": "视频选帧方式",
+        "type": "string",
+        "options": [
+          "auto",
+          "uniform",
+          "scene"
+        ],
+        "labels": [
+          "自动变化分选（推荐）",
+          "等距抽帧（旧行为）",
+          "只保留硬切点"
+        ],
+        "default": "auto",
+        "hint": "auto：按画面变化挑帧，硬切必留，缓慢运动靠积分补帧，静止段只给首尾，出图更少但信息更密。uniform：按固定间隔等距抽帧，和旧版等距抽帧一致。scene：只保留硬切点，不补积分帧，适合幻灯片/切镜密集的视频。"
+      },
+      "decode_fps": {
+        "description": "打分解码帧率",
+        "type": "string",
+        "options": [
+          "0",
+          "4",
+          "6",
+          "8",
+          "10",
+          "12"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "4 帧/秒",
+          "6 帧/秒",
+          "8 帧/秒",
+          "10 帧/秒",
+          "12 帧/秒"
+        ],
+        "default": "0",
+        "hint": "只用于「看画面变没变」的第一遍解码，不决定最终出图分辨率。帧率越高越不容易漏掉短切点，但 CPU 也越高。0 = 跟随精度档位。"
+      },
+      "cut_abs": {
+        "description": "硬切分数阈值",
+        "type": "string",
+        "options": [
+          "0",
+          "8",
+          "12",
+          "16",
+          "20",
+          "24"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "8（更敏感）",
+          "12",
+          "16",
+          "20",
+          "24（更保守）"
+        ],
+        "default": "0",
+        "hint": "画面变化分数超过这个值才可能是硬切。调低更容易抓到切点，也更容易把闪光/台标误判成切点；调高更保守。0 = 跟随精度档位（low 16，medium/high 12）。"
+      },
+      "cut_min_gap_ms": {
+        "description": "两个硬切点最小间隔",
+        "type": "string",
+        "options": [
+          "0",
+          "300",
+          "400",
+          "500",
+          "600",
+          "800"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "0.3 秒",
+          "0.4 秒",
+          "0.5 秒",
+          "0.6 秒",
+          "0.8 秒"
+        ],
+        "default": "0",
+        "hint": "防止同一段画面连续被判成多个切点。0 = 跟随精度档位（low 0.5 秒，medium/high 0.4 秒）。"
+      },
+      "integral_seconds": {
+        "description": "积分补帧窗口",
+        "type": "string",
+        "options": [
+          "0",
+          "2",
+          "3",
+          "4",
+          "5"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "2 秒",
+          "3 秒",
+          "4 秒",
+          "5 秒"
+        ],
+        "default": "0",
+        "hint": "缓慢运动/渐变没有硬切时，把每帧分数累加，攒够「4 分 × 帧率 × 这个秒数」就补一帧。调大补帧更少，调小补帧更密。0 = 跟随精度档位（3 秒）。"
+      },
+      "video_max_frames": {
+        "description": "视频一次最多出几帧",
+        "type": "string",
+        "options": [
+          "0",
+          "6",
+          "9",
+          "12",
+          "16",
+          "20",
+          "24",
+          "32",
+          "48"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "6 帧",
+          "9 帧",
+          "12 帧",
+          "16 帧",
+          "20 帧",
+          "24 帧",
+          "32 帧",
+          "48 帧"
+        ],
+        "default": "0",
+        "hint": "变化分选帧的硬上限。实际出帧通常少于这个数，静止片只出首尾 2 帧。0 = 跟随精度档位（low 6，medium 12，high 24）。"
+      },
+      "video_max_duration_sec": {
+        "description": "视频最长处理时长",
+        "type": "string",
+        "options": [
+          "0",
+          "300",
+          "600",
+          "900",
+          "1800",
+          "3600"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "5 分钟",
+          "10 分钟",
+          "15 分钟",
+          "30 分钟",
+          "60 分钟"
+        ],
+        "default": "0",
+        "hint": "超过这个时长的视频不做变化分选帧，退化为等距抽帧（最多 12 帧），并在说明里注明「仅抽帧、未做变化分选帧」。0 = 跟随精度档位（low 5 分钟，medium 15 分钟，high 30 分钟）。"
+      },
+      "video_timeout_sec": {
+        "description": "视频处理超时",
+        "type": "string",
+        "options": [
+          "0",
+          "90",
+          "120",
+          "180",
+          "240",
+          "300"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "90 秒",
+          "120 秒",
+          "180 秒",
+          "240 秒",
+          "300 秒"
+        ],
+        "default": "0",
+        "hint": "单条视频从探测到出图的总超时，超时按底座降级不卡会话。0 = 跟随精度档位（low 90，medium 180，high 240 秒）。"
+      },
+      "video_sec_per_frame": {
+        "description": "等距抽帧间隔（秒）",
+        "type": "int",
+        "slider": {"min": 1, "max": 30, "step": 1},
+        "default": 4,
+        "hint": "只在「等距抽帧」模式或超时长退化时使用；变化分选帧不看这个值。"
+      }
+    }
   },
-  "send_link_video": {
-    "description": "解析完把视频发到群里",
-    "type": "bool",
-    "default": true,
-    "hint": "和「万能解析器」一样：链接解析成功后，把下载到的视频作为一条视频消息发到当前会话，群友也能直接看。关掉则只下载到本地、抽帧给模型看，不往群里发。"
+  "layout": {
+    "type": "object",
+    "description": "宫格与显示",
+    "hint": "一张图放多少格、图多大、要不要时间戳。",
+    "items": {
+      "max_images": {
+        "description": "最多发几张宫格图",
+        "type": "string",
+        "options": [
+          "0",
+          "1",
+          "2",
+          "3",
+          "4"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "1 张",
+          "2 张",
+          "3 张",
+          "4 张"
+        ],
+        "default": "0",
+        "hint": "模型的视觉预算按张数算，多一张图多一份预算。帧多到一张装不下时才拆图。0 = 跟随精度档位（low 1 张，medium 1 张，high 2 张）。"
+      },
+      "video_cells_per_grid": {
+        "description": "视频每张宫格最多几格",
+        "type": "string",
+        "options": [
+          "-1",
+          "0",
+          "4",
+          "6",
+          "8",
+          "9",
+          "12",
+          "16",
+          "24"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "不拆（全塞一张）",
+          "4 格",
+          "6 格",
+          "8 格",
+          "9 格",
+          "12 格",
+          "16 格",
+          "24 格"
+        ],
+        "default": "-1",
+        "hint": "一张图里放几个画面。放得越多单格越小，单格低于约 240 px 时字幕/表格小字就认不准了。-1 = 跟随精度档位；0 = 不拆图。"
+      },
+      "video_grid_columns": {
+        "description": "视频宫格列数",
+        "type": "string",
+        "options": [
+          "-1",
+          "0",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "自动",
+          "2 列",
+          "3 列",
+          "4 列",
+          "5 列",
+          "6 列"
+        ],
+        "default": "-1",
+        "hint": "0 = 自动挑格子最满、形状最合适的排法。-1 = 跟随精度档位（low 3 列，medium/high 4 列）。"
+      },
+      "image_max_edge": {
+        "description": "宫格图最长边",
+        "type": "string",
+        "options": [
+          "-1",
+          "0",
+          "960",
+          "1280",
+          "1600",
+          "1920",
+          "2048"
+        ],
+        "labels": [
+          "跟随精度档位",
+          "不缩放（原图）",
+          "960 px",
+          "1280 px",
+          "1600 px",
+          "1920 px",
+          "2048 px"
+        ],
+        "default": "-1",
+        "hint": "-1 = 跟随精度档位（low 1280，medium 1600，high 1920）；0 = 不缩放，按单格最小可读宽度自动算。"
+      },
+      "raise_image_compress_limit": {
+        "description": "自动抬高 AstrBot 图片压缩上限",
+        "type": "bool",
+        "hint": "AstrBot 默认会把发给模型的图片压到 1280 px，4 列宫格每格只剩 312 px。开启后插件在加载时把这个上限抬到够用的值（只升不降）。",
+        "default": true
+      },
+      "show_labels": {
+        "description": "在每格左上角标时间点",
+        "type": "bool",
+        "hint": "关闭后宫格更干净，但模型就不知道每格对应视频里的第几秒。建议保持开启。",
+        "default": true
+      }
+    }
   },
-  "link_timeout": {
-    "description": "链接解析超时（秒）",
-    "type": "int",
-    "slider": {"min": 10, "max": 600, "step": 10},
-    "default": 90,
-    "hint": "从识别链接到视频文件落地的最长等待时间，包含解析和下载。视频越大、网速越慢，需要给得越多。"
-  },
-  "link_quality": {
-    "description": "B 站下载清晰度",
-    "type": "string",
-    "options": ["360p", "480p", "720p", "1080p"],
-    "default": "480p",
-    "hint": "B 站未登录通常最高只能拿到 480P，选更高也会自动退回实际可用的最高流。抖音不受此项影响（总是拿无水印的最佳流）。视频理解只抽帧看图，480P 一般够用。"
-  },
-  "link_max_mb": {
-    "description": "单条链接视频大小上限（MB）",
-    "type": "int",
-    "slider": {"min": 10, "max": 500, "step": 10},
-    "default": 80,
-    "hint": "下载超过这个大小会中止并提示。服务器内存和磁盘都有限，不建议超过 200。"
-  },
-  "link_max_minutes": {
-    "description": "单条链接视频时长上限（分钟）",
-    "type": "string",
-    "options": ["1", "3", "5", "10", "20", "30"],
-    "default": "10",
-    "hint": "超过这个时长的视频不下载，直接提示太长（避免下十分钟的视频只为看两秒）。"
-  },
-  "bili_cookies": {
-    "description": "B 站 cookies（可选）",
-    "type": "text",
-    "default": "",
-    "hint": "形如 SESSDATA=xxx; bili_jct=yyy。不填也能下公开视频（一般 480P）；填了才能拿 720P/1080P 和高码率流。留空即可。"
-  },
-  "douyin_cookies": {
-    "description": "抖音 cookies（可选）",
-    "type": "text",
-    "default": "",
-    "hint": "一般留空：插件会自动领匿名 ttwid。只有频繁被验证时才需要把浏览器里的 cookie 贴进来（ttwid=...; msToken=...）。"
-  },
-  "auto_inject": {
-    "description": "自动注入（无需模型调用工具）",
-    "type": "bool",
-    "hint": "开启后，用户发来的 GIF/视频在请求模型之前就被插件处理好，模型直接看到画面。关闭后只能靠模型主动调用 read_gif / read_video 工具。",
-    "default": true
-  },
-  "quality_tier": {
-    "description": "视频精度档位",
-    "type": "string",
-    "options": ["low", "medium", "high"],
-    "labels": ["低（省资源，默认）", "中（平衡）", "高（最清晰）"],
-    "default": "low",
-    "hint": "一档决定解码帧率、打分尺寸、最多帧数、宫格排法、图片边长、时长上限和超时。low 适合群聊随手转的短视频；medium 适合 15 分钟内的讲解；high 适合 30 分钟内、需要看清细节的视频。下面的单值配置选「跟随精度档位」时就用这一档的预设。"
-  },
-  "select_mode": {
-    "description": "视频选帧方式",
-    "type": "string",
-    "options": ["auto", "uniform", "scene"],
-    "labels": ["自动变化分选（推荐）", "等距抽帧（旧行为）", "只保留硬切点"],
-    "default": "auto",
-    "hint": "auto：按画面变化挑帧，硬切必留，缓慢运动靠积分补帧，静止段只给首尾，出图更少但信息更密。uniform：按固定间隔等距抽帧，和旧版等距抽帧一致。scene：只保留硬切点，不补积分帧，适合幻灯片/切镜密集的视频。"
-  },
-  "video_provider_id": {
-    "description": "视频理解模型",
-    "type": "string",
-    "_special": "select_provider",
-    "default": "",
-    "hint": "留空 = 跟随当前对话模型（直接把宫格图交给主模型）。选中某个 provider 后，插件会先用它看宫格图生成一段分析文字，再把文字交给主模型回答；这样主模型不需要支持图片。"
-  },
-  "decode_fps": {
-    "description": "打分解码帧率",
-    "type": "string",
-    "options": ["0", "4", "6", "8", "10", "12"],
-    "labels": ["跟随精度档位", "4 帧/秒", "6 帧/秒", "8 帧/秒", "10 帧/秒", "12 帧/秒"],
-    "default": "0",
-    "hint": "只用于「看画面变没变」的第一遍解码，不决定最终出图分辨率。帧率越高越不容易漏掉短切点，但 CPU 也越高。0 = 跟随精度档位。"
-  },
-  "cut_abs": {
-    "description": "硬切分数阈值",
-    "type": "string",
-    "options": ["0", "8", "12", "16", "20", "24"],
-    "labels": ["跟随精度档位", "8（更敏感）", "12", "16", "20", "24（更保守）"],
-    "default": "0",
-    "hint": "画面变化分数超过这个值才可能是硬切。调低更容易抓到切点，也更容易把闪光/台标误判成切点；调高更保守。0 = 跟随精度档位（low 16，medium/high 12）。"
-  },
-  "cut_min_gap_ms": {
-    "description": "两个硬切点最小间隔",
-    "type": "string",
-    "options": ["0", "300", "400", "500", "600", "800"],
-    "labels": ["跟随精度档位", "0.3 秒", "0.4 秒", "0.5 秒", "0.6 秒", "0.8 秒"],
-    "default": "0",
-    "hint": "防止同一段画面连续被判成多个切点。0 = 跟随精度档位（low 0.5 秒，medium/high 0.4 秒）。"
-  },
-  "integral_seconds": {
-    "description": "积分补帧窗口",
-    "type": "string",
-    "options": ["0", "2", "3", "4", "5"],
-    "labels": ["跟随精度档位", "2 秒", "3 秒", "4 秒", "5 秒"],
-    "default": "0",
-    "hint": "缓慢运动/渐变没有硬切时，把每帧分数累加，攒够「4 分 × 帧率 × 这个秒数」就补一帧。调大补帧更少，调小补帧更密。0 = 跟随精度档位（3 秒）。"
-  },
-  "video_max_frames": {
-    "description": "视频一次最多出几帧",
-    "type": "string",
-    "options": ["0", "6", "9", "12", "16", "20", "24", "32", "48"],
-    "labels": ["跟随精度档位", "6 帧", "9 帧", "12 帧", "16 帧", "20 帧", "24 帧", "32 帧", "48 帧"],
-    "default": "0",
-    "hint": "变化分选帧的硬上限。实际出帧通常少于这个数，静止片只出首尾 2 帧。0 = 跟随精度档位（low 6，medium 12，high 24）。"
-  },
-  "max_images": {
-    "description": "最多发几张宫格图",
-    "type": "string",
-    "options": ["0", "1", "2", "3", "4"],
-    "labels": ["跟随精度档位", "1 张", "2 张", "3 张", "4 张"],
-    "default": "0",
-    "hint": "模型的视觉预算按张数算，多一张图多一份预算。帧多到一张装不下时才拆图。0 = 跟随精度档位（low 1 张，medium 1 张，high 2 张）。"
-  },
-  "video_cells_per_grid": {
-    "description": "视频每张宫格最多几格",
-    "type": "string",
-    "options": ["-1", "0", "4", "6", "8", "9", "12", "16", "24"],
-    "labels": ["跟随精度档位", "不拆（全塞一张）", "4 格", "6 格", "8 格", "9 格", "12 格", "16 格", "24 格"],
-    "default": "-1",
-    "hint": "一张图里放几个画面。放得越多单格越小，单格低于约 240 px 时字幕/表格小字就认不准了。-1 = 跟随精度档位；0 = 不拆图。"
-  },
-  "video_grid_columns": {
-    "description": "视频宫格列数",
-    "type": "string",
-    "options": ["-1", "0", "2", "3", "4", "5", "6"],
-    "labels": ["跟随精度档位", "自动", "2 列", "3 列", "4 列", "5 列", "6 列"],
-    "default": "-1",
-    "hint": "0 = 自动挑格子最满、形状最合适的排法。-1 = 跟随精度档位（low 3 列，medium/high 4 列）。"
-  },
-  "image_max_edge": {
-    "description": "宫格图最长边",
-    "type": "string",
-    "options": ["-1", "0", "960", "1280", "1600", "1920", "2048"],
-    "labels": ["跟随精度档位", "不缩放（原图）", "960 px", "1280 px", "1600 px", "1920 px", "2048 px"],
-    "default": "-1",
-    "hint": "-1 = 跟随精度档位（low 1280，medium 1600，high 1920）；0 = 不缩放，按单格最小可读宽度自动算。"
-  },
-  "video_max_duration_sec": {
-    "description": "视频最长处理时长",
-    "type": "string",
-    "options": ["0", "300", "600", "900", "1800", "3600"],
-    "labels": ["跟随精度档位", "5 分钟", "10 分钟", "15 分钟", "30 分钟", "60 分钟"],
-    "default": "0",
-    "hint": "超过这个时长的视频不做变化分选帧，退化为等距抽帧（最多 12 帧），并在说明里注明「仅抽帧、未做变化分选帧」。0 = 跟随精度档位（low 5 分钟，medium 15 分钟，high 30 分钟）。"
-  },
-  "video_timeout_sec": {
-    "description": "视频处理超时",
-    "type": "string",
-    "options": ["0", "90", "120", "180", "240", "300"],
-    "labels": ["跟随精度档位", "90 秒", "120 秒", "180 秒", "240 秒", "300 秒"],
-    "default": "0",
-    "hint": "单条视频从探测到出图的总超时，超时按底座降级不卡会话。0 = 跟随精度档位（low 90，medium 180，high 240 秒）。"
-  },
-  "video_sec_per_frame": {
-    "description": "等距抽帧间隔（秒）",
-    "type": "int",
-    "slider": {"min": 1, "max": 30, "step": 1},
-    "default": 4,
-    "hint": "只在「等距抽帧」模式或超时长退化时使用；变化分选帧不看这个值。"
-  },
-  "gif_max_frames": {
-    "description": "GIF 一次最多抽几帧",
-    "type": "int",
-    "slider": {"min": 2, "max": 48, "step": 1},
-    "default": 12,
-    "hint": "建议 9~16。抽到的帧会先按「每张宫格最多几格」装，装不下才拆成多张图。"
-  },
-  "gif_cells_per_grid": {
-    "description": "GIF 每张宫格最多几格",
-    "type": "int",
-    "slider": {"min": 0, "max": 24, "step": 1},
-    "default": 9,
-    "hint": "单格小于约 240 px 时字幕/表格文字开始认不准，建议 9（3×3）或 12（4×3）。0 = 不拆图。"
-  },
-  "gif_grid_columns": {
-    "description": "GIF 宫格列数",
-    "type": "string",
-    "options": ["0", "2", "3", "4", "5", "6"],
-    "labels": ["自动", "2 列", "3 列", "4 列", "5 列", "6 列"],
-    "default": "0",
-    "hint": "0 = 自动挑格子最满、形状最合适的排法，一般不用管。"
-  },
-  "raise_image_compress_limit": {
-    "description": "自动抬高 AstrBot 图片压缩上限",
-    "type": "bool",
-    "hint": "AstrBot 默认会把发给模型的图片压到 1280 px，4 列宫格每格只剩 312 px。开启后插件在加载时把这个上限抬到够用的值（只升不降）。",
-    "default": true
-  },
-  "show_labels": {
-    "description": "在每格左上角标时间点",
-    "type": "bool",
-    "hint": "关闭后宫格更干净，但模型就不知道每格对应视频里的第几秒。建议保持开启。",
-    "default": true
-  },
-  "ffmpeg_path": {
-    "description": "ffmpeg 路径（可选）",
-    "type": "string",
-    "hint": "留空时自动找：系统 PATH → imageio-ffmpeg 自带 → 常见安装目录。只有自动找不到时才需要手填。",
-    "default": ""
+  "advanced": {
+    "type": "object",
+    "description": "高级",
+    "hint": "一般不用动。",
+    "items": {
+      "video_provider_id": {
+        "description": "视频理解模型",
+        "type": "string",
+        "_special": "select_provider",
+        "default": "",
+        "hint": "留空 = 跟随当前对话模型（直接把宫格图交给主模型）。选中某个 provider 后，插件会先用它看宫格图生成一段分析文字，再把文字交给主模型回答；这样主模型不需要支持图片。"
+      },
+      "ffmpeg_path": {
+        "description": "ffmpeg 路径（可选）",
+        "type": "string",
+        "hint": "留空时自动找：系统 PATH → imageio-ffmpeg 自带 → 常见安装目录。只有自动找不到时才需要手填。",
+        "default": ""
+      }
+    }
   }
 }

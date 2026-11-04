@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
-"""AstrBot 插件：视频理解（GIF / 视频）。
+"""AstrBot 插件：视频理解。
 
 背景：AstrBot 原生对视频只把一段文字 "[Video Attachment: name x.mp4, path ...]"
-塞给模型，模型其实看不到画面；GIF 虽然会走自带的三宫格，但没有时间戳、没有
-帧数/时长说明，模型只能猜。本插件把 QQ Agent 那套 GIF / 视频阅读能力搬过来：
+塞给模型，模型其实看不到画面。本插件把视频阅读能力补齐：
 
   1. 自动注入（on_llm_request 钩子）
-     用户发来的 GIF / 视频在请求模型之前就被处理好 —— 抽帧、拼宫格、标注
+     用户发来的视频在请求模型之前就被处理好 —— 抽帧、拼宫格、标注
      时间点、附一段元信息说明，直接塞进本次请求。模型无需任何工具调用。
-  2. AI 工具（read_gif / read_video）
-     聊天里可以让 Bot 主动读取某个本地路径或链接的 GIF / 视频。
+  2. AI 工具（read_video）
+     聊天里可以让 Bot 主动读取某个本地路径或链接的视频。
   3. /vustatus 指令
      查看 ffmpeg 是否找到、当前配置，装机时自检用。
 
@@ -42,7 +41,7 @@ import mcp.types
 import astrbot.api.star as star
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
-from astrbot.api.message_components import Image, Reply, Video
+from astrbot.api.message_components import Reply, Video
 from astrbot.api.provider import ProviderRequest
 from astrbot.core.agent.message import ImageURLPart, TextPart
 from astrbot.core.config.astrbot_config import AstrBotConfig
@@ -52,16 +51,13 @@ from .core import media as media_mod
 from .core import sessions as sessions_mod
 from .core import selector
 from .core import vision
+from .core.config_view import flatten_config
 from .core.ffmpeg_path import resolve_ffmpeg
-from .core.gif_reader import is_gif
 from .core.grid import EDGE_CEILING, MIN_LEGIBLE_CELL_W
 from .core.video_reader import is_video_path
 
 # 同时处理的媒体数量上限：一个消息里塞 10 个视频时不至于把 CPU 打满。
 _MAX_CONCURRENCY = 1
-
-# 单个媒体文件的读取上限（GIF 超过这个大小基本是恶搞/攻击）。
-_MAX_GIF_BYTES = 32 * 1024 * 1024
 
 # 单个媒体最多抽几帧（配置里再往上调也不会超过这个硬上限，
 # 否则一次抽 200 帧会把内存和 token 都打爆）。
@@ -101,18 +97,6 @@ def _component_texts(comp) -> list[str]:
         except (TypeError, ValueError):
             return []
     return []
-
-
-def _effective_frames(want: int, opts: dict, key: str = "cells_per_grid") -> int:
-    """把「想抽几帧」压到「真正能装下的帧数」以内。
-
-    拆图后总容量 = 每张宫格格数 × 最多几张图。多抽的帧拼不进任何一张图，
-    白白多解一遍码，所以这里先砍掉。
-    """
-    capacity = int(opts.get(key) or 0) * int(opts.get("max_images") or 1)
-    if capacity <= 0:
-        return want
-    return max(2, min(want, capacity))
 
 
 def _cfg_int(cfg, key: str, default: int, lo: int, hi: int) -> int:
@@ -163,7 +147,7 @@ def _read_global_image_limit(cfg) -> int:
 
 
 class VideoUnderstandingPlugin(star.Star):
-    """GIF / 视频阅读插件。"""
+    """视频阅读插件。"""
 
     def __init__(self, context: star.Context, config: AstrBotConfig | None = None) -> None:
         super().__init__(context)
@@ -181,6 +165,10 @@ class VideoUnderstandingPlugin(star.Star):
         self._edge_limit_key: int | None = None
         self._limit_raised_to = 0
 
+    def _conf(self) -> dict:
+        """当前配置的扁平视图（兼容分组 schema 的嵌套结构）。"""
+        return flatten_config(self.config)
+
     # ------------------------------------------------------------------
     # 生命周期
     # ------------------------------------------------------------------
@@ -191,11 +179,10 @@ class VideoUnderstandingPlugin(star.Star):
         initialize() 里唯一允许的写操作就是改一个整数配置（约 5 毫秒）。
         """
         logger.info(
-            "视频理解插件已加载：GIF=%s，视频=%s，链接解析=%s（内置），自动注入=%s",
-            _cfg_bool(self.config, "enable_gif", True),
-            _cfg_bool(self.config, "enable_video", True),
-            _cfg_bool(self.config, "enable_link_parse", True),
-            _cfg_bool(self.config, "auto_inject", True),
+            "视频理解插件已加载：视频=%s，链接解析=%s（内置），自动注入=%s",
+            _cfg_bool(self._conf(), "enable_video", True),
+            _cfg_bool(self._conf(), "enable_link_parse", True),
+            _cfg_bool(self._conf(), "auto_inject", True),
         )
         try:
             self._cleanup_link_cache(self._link_cache_dir())
@@ -222,8 +209,8 @@ class VideoUnderstandingPlugin(star.Star):
     async def _ensure_ffmpeg(self) -> str | None:
         """首次使用时才去探测 ffmpeg（imageio-ffmpeg 首次调用可能会解压）。"""
         if self._ffmpeg_ready:
-            return resolve_ffmpeg(_cfg_str(self.config, "ffmpeg_path", ""))
-        configured = _cfg_str(self.config, "ffmpeg_path", "")
+            return resolve_ffmpeg(_cfg_str(self._conf(), "ffmpeg_path", ""))
+        configured = _cfg_str(self._conf(), "ffmpeg_path", "")
         try:
             exe = await asyncio.wait_for(
                 asyncio.to_thread(resolve_ffmpeg, configured), timeout=120.0
@@ -244,30 +231,24 @@ class VideoUnderstandingPlugin(star.Star):
         """把当前配置读成一份带钳制的快照。
 
         视频相关先交给 selector.resolve_options 按精度档位展开，再回填到
-        旧字段名，保证 _process_gif / /vustatus 这些地方不用跟着改。
+        旧字段名，保证 /vustatus 这些地方不用跟着改。
         """
-        raw = self.config
+        raw = self._conf()
         eff = selector.resolve_options(raw)
         link_quality = (_cfg_str(raw, "link_quality", "480p") or "").strip().lower()
         if link_quality not in ("360p", "480p", "720p", "1080p"):
             link_quality = "480p"
         return {
-            "enable_gif": _cfg_bool(raw, "enable_gif", True),
             "enable_video": _cfg_bool(raw, "enable_video", True),
             "enable_link_parse": _cfg_bool(raw, "enable_link_parse", True),
             "send_link_video": _cfg_bool(raw, "send_link_video", True),
-            "link_timeout": _cfg_int(raw, "link_timeout", 90, 30, 600),
+            "link_timeout": _cfg_int(raw, "link_timeout", 90, 10, 600),
             "link_quality": link_quality,
-            "link_max_mb": _cfg_int(raw, "link_max_mb", 80, 10, 300),
+            "link_max_mb": _cfg_int(raw, "link_max_mb", 80, 10, 500),
             "link_max_minutes": _cfg_int(raw, "link_max_minutes", 10, 1, 60),
             "bili_cookies": _cfg_str(raw, "bili_cookies", "").strip(),
             "douyin_cookies": _cfg_str(raw, "douyin_cookies", "").strip(),
             "auto_inject": _cfg_bool(raw, "auto_inject", True),
-            "gif_max_frames": _cfg_int(raw, "gif_max_frames", 12, 2, _MAX_FRAMES),
-            "gif_grid_columns": _cfg_int(raw, "gif_grid_columns", 0, 0, 6),
-            "gif_cells_per_grid": _cfg_int(
-                raw, "gif_cells_per_grid", 9, 0, _MAX_CELLS_PER_GRID
-            ),
             "video_max_frames": eff["max_frames"],
             "video_grid_columns": eff["grid_columns"],
             "video_cells_per_grid": eff["cells_per_grid"],
@@ -314,7 +295,7 @@ class VideoUnderstandingPlugin(star.Star):
         if (
             cur > 0
             and want > cur
-            and _cfg_bool(self.config, "raise_image_compress_limit", True)
+            and _cfg_bool(self._conf(), "raise_image_compress_limit", True)
         ):
             raised = self._raise_global_image_limit(cfg, min(want, _AUTO_EDGE_WANT))
             if raised:
@@ -352,28 +333,6 @@ class VideoUnderstandingPlugin(star.Star):
     # ------------------------------------------------------------------
     # 核心处理
     # ------------------------------------------------------------------
-    async def _process_gif(self, path: str, opts: dict) -> dict:
-        """处理一个本地 GIF 文件，返回 {ok, pngs, png, note}。"""
-        # 注意：read_file_bytes 的 limit 是 keyword-only，位置传会 TypeError。
-        data = await asyncio.to_thread(
-            media_mod.read_file_bytes, path, limit=_MAX_GIF_BYTES
-        )
-        if not data:
-            return {"ok": False, "pngs": [], "png": None, "note": "GIF 文件读不出来或超过 32 MB。"}
-        return await asyncio.to_thread(
-            media_mod.describe_gif,
-            data,
-            max_frames=_effective_frames(
-                opts["gif_max_frames"], opts, "gif_cells_per_grid"
-            ),
-            columns=opts["gif_grid_columns"],
-            max_edge=opts["image_max_edge"],
-            edge_limit=self._edge_limit(opts),
-            show_labels=opts["show_labels"],
-            cells_per_grid=opts["gif_cells_per_grid"],
-            max_images=opts["max_images"],
-        )
-
     async def _process_video(self, path: str, opts: dict) -> dict:
         """处理一个本地视频文件，返回 {ok, pngs, png, note}。"""
         if await self._ensure_ffmpeg() is None:
@@ -403,9 +362,7 @@ class VideoUnderstandingPlugin(star.Star):
 
         async with self._sem:
             try:
-                if kind == "gif":
-                    result = await self._process_gif(path, opts)
-                elif kind == "video":
+                if kind == "video":
                     result = await self._process_video(path, opts)
                 else:
                     result = {"ok": False, "pngs": [], "png": None, "note": "不支持的文件类型。"}
@@ -432,7 +389,7 @@ class VideoUnderstandingPlugin(star.Star):
     async def on_message_links(self, event: AstrMessageEvent) -> None:
         """不唤醒 Bot 也生效：群里只发一条 B 站/抖音链接，也把视频发回群里。
 
-        和「万能解析器」的行为对齐：裸链接不需要 @、不需要唤醒前缀。
+        裸链接不需要 @、不需要唤醒前缀，插件直接下载并转发。
         这里只负责下载 + 转发；抽帧喂模型仍然走 on_llm_request（要唤醒）。
         """
         opts = self._opts()
@@ -461,7 +418,7 @@ class VideoUnderstandingPlugin(star.Star):
 
     @filter.on_llm_request()
     async def on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
-        """在请求发给模型之前，把 GIF / 视频替换成「宫格图 + 元信息说明」。
+        """在请求发给模型之前，把视频替换成「宫格图 + 元信息说明」。
 
         AstrBot 的管线顺序是：
           collect_initial_request（收集附件）
@@ -472,17 +429,16 @@ class VideoUnderstandingPlugin(star.Star):
         opts = self._opts()
         if not opts["auto_inject"]:
             return
-        if not (opts["enable_gif"] or opts["enable_video"]):
+        if not opts["enable_video"]:
             return
 
-        # 1. 收集本消息（含引用消息）里的 Image / Video 组件
-        gif_paths: list[str] = []
+        # 1. 收集本消息（含引用消息）里的 Video 组件
         video_paths: list[str] = []
         for comp in list(getattr(event.message_obj, "message", []) or []):
-            await self._collect_comp(comp, opts, gif_paths, video_paths)
+            await self._collect_comp(comp, opts, video_paths)
             if isinstance(comp, Reply):
                 for sub in list(getattr(comp, "chain", []) or []):
-                    await self._collect_comp(sub, opts, gif_paths, video_paths)
+                    await self._collect_comp(sub, opts, video_paths)
 
         # 1b. B 站/抖音链接：内置解析器把视频落到本地，再走同一条处理链。
         link_notes: list[str] = []
@@ -495,11 +451,11 @@ class VideoUnderstandingPlugin(star.Star):
                 if path not in video_paths:
                     video_paths.append(path)
 
-        if not gif_paths and not video_paths and not link_notes:
+        if not video_paths and not link_notes:
             return
 
         # 2. 并发处理（信号量在 _process_path 里控制并发度）
-        items = [("gif", p) for p in gif_paths] + [("video", p) for p in video_paths]
+        items = [("video", p) for p in video_paths]
         tasks = [self._process_path(p, kind, opts) for kind, p in items]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -540,26 +496,7 @@ class VideoUnderstandingPlugin(star.Star):
             notes.append(base_note)
             images.extend(pngs)
 
-        # 3. GIF 原图要从 image_urls 里摘掉，否则模型会同时看到
-        #    「AstrBot 自带的三宫格」和「我们带时间戳的宫格」两张重复图。
-        for path in gif_paths:
-            try:
-                while path in req.image_urls:
-                    req.image_urls.remove(path)
-            except Exception:  # noqa: BLE001
-                pass
-        removed_texts = set()
-        for path in gif_paths:
-            removed_texts.add("[Image Attachment: path %s]" % path)
-            removed_texts.add("[Image Attachment in quoted message: path %s]" % path)
-        if removed_texts:
-            req.extra_user_content_parts = [
-                p
-                for p in req.extra_user_content_parts
-                if not (isinstance(p, TextPart) and p.text in removed_texts)
-            ]
-
-        # 4. 写入说明文字 + 图片
+        # 3. 写入说明文字 + 图片
         for note in notes:
             req.extra_user_content_parts.append(TextPart(text=note))
         for png in images:
@@ -579,10 +516,9 @@ class VideoUnderstandingPlugin(star.Star):
                 )
             )
         logger.info(
-            "视频理解：注入 %d 张图、%d 段说明（GIF %d 个，视频 %d 个，链接 %d 个）",
+            "视频理解：注入 %d 张图、%d 段说明（视频 %d 个，链接 %d 个）",
             len(images),
             len(notes),
-            len(gif_paths),
             len(video_paths),
             len(link_descs),
         )
@@ -591,21 +527,11 @@ class VideoUnderstandingPlugin(star.Star):
         self,
         comp,
         opts: dict,
-        gif_paths: list[str],
         video_paths: list[str],
     ) -> None:
-        """把一个消息组件归类进 gif_paths / video_paths。"""
+        """把一个消息组件归类进 video_paths。"""
         try:
-            if isinstance(comp, Image):
-                if not opts["enable_gif"]:
-                    return
-                path = await comp.convert_to_file_path()
-                if not path or not os.path.isfile(path):
-                    return
-                if is_gif(await asyncio.to_thread(_read_head, path)):
-                    if path not in gif_paths:
-                        gif_paths.append(path)
-            elif isinstance(comp, Video):
+            if isinstance(comp, Video):
                 if not opts["enable_video"]:
                     return
                 path = await comp.convert_to_file_path()
@@ -673,7 +599,7 @@ class VideoUnderstandingPlugin(star.Star):
 
     def _session_link_enabled(self, event: AstrMessageEvent) -> bool:
         """全局开关打开时，再看本会话有没有被 /关闭解析 关掉。"""
-        if not _cfg_bool(self.config, "enable_link_parse", True):
+        if not _cfg_bool(self._conf(), "enable_link_parse", True):
             return False
         umo = getattr(event, "unified_msg_origin", "") or ""
         return self._session_links.get(umo, True)
@@ -802,7 +728,7 @@ class VideoUnderstandingPlugin(star.Star):
             else:
                 notes.append("[链接 %s] %s" % (url, res.note))
                 logger.warning("视频理解：链接解析失败 %s：%s", url, res.note)
-        # 像万能解析器那样把成品发到群里（每条消息只发一次；重复请求命中
+        # 把成品发到群里（每条消息只发一次；重复请求命中
         # 上面的 _link_cache 后不会走到这里，所以不会二次刷屏）。
         if paths and opts.get("send_link_video", True):
             for path in paths:
@@ -862,33 +788,6 @@ class VideoUnderstandingPlugin(star.Star):
     # ------------------------------------------------------------------
     # AI 工具
     # ------------------------------------------------------------------
-    @filter.llm_tool(name="read_gif")
-    async def tool_read_gif(
-        self,
-        event: AstrMessageEvent,
-        path: str,
-        max_frames: int = 0,
-    ):
-        """读取一个 GIF 动图，抽帧拼成带时间戳的宫格图，让你能看清动画内容。
-
-        什么时候用：用户给了 GIF 的本地路径或链接，或者你怀疑某个文件是动图，
-        想确认它到底在动什么。普通静态图片不要用这个工具，直接看就行。
-
-        Args:
-            path(string): GIF 文件的本地绝对路径，或 http/https 链接。
-            max_frames(number): 最多抽几帧，0 表示用插件配置的默认值（通常 12）。范围 2~48。
-        """
-        opts = self._opts()
-        if not opts["enable_gif"]:
-            return "GIF 阅读功能已在插件配置里关闭。"
-        frames = max_frames if 2 <= int(max_frames or 0) <= _MAX_FRAMES else opts["gif_max_frames"]
-
-        local = await self._localize(path)
-        if not local:
-            return "读不到这个文件：%s" % path
-        res = await self._process_path(local, "gif", self._want_frames(opts, frames, "gif"))
-        return self._as_tool_result(res, "read_gif")
-
     @filter.llm_tool(name="read_video")
     async def tool_read_video(
         self,
@@ -1026,7 +925,7 @@ class VideoUnderstandingPlugin(star.Star):
     @filter.command("开启解析", alias={"开启链接解析"})
     async def cmd_enable_links(self, event: AstrMessageEvent):
         """开启本会话的 B 站/抖音链接解析。"""
-        if not _cfg_bool(self.config, "enable_link_parse", True):
+        if not _cfg_bool(self._conf(), "enable_link_parse", True):
             yield event.plain_result(
                 "插件配置里的「B 站 / 抖音链接解析」总开关是关的，先在插件配置里打开。"
             )
@@ -1060,7 +959,6 @@ class VideoUnderstandingPlugin(star.Star):
             )
         else:
             model_line = "视频理解模型：跟随当前对话模型（直接把宫格图交给主模型）"
-        gif_cap = (opts["gif_cells_per_grid"] or opts["gif_max_frames"]) * opts["max_images"]
         vid_cap = (opts["video_cells_per_grid"] or opts["video_max_frames"]) * opts["max_images"]
         tier_word = {
             "low": "low（省资源）",
@@ -1074,16 +972,8 @@ class VideoUnderstandingPlugin(star.Star):
         }.get(opts["select_mode"], opts["select_mode"])
         lines = [
             "视频理解插件 v1.0.0（基于媒体阅读 v1.2.0）",
-            "ffmpeg：" + (exe if exe else "❌ 没找到（视频抽帧不可用，GIF 仍可用）"),
+            "ffmpeg：" + (exe if exe else "❌ 没找到（视频抽帧不可用）"),
             model_line,
-            "GIF 阅读：%s（最多 %d 帧，每张 %s 列，每张宫格 %d 格 → 总容量 %d 帧）"
-            % (
-                "开" if opts["enable_gif"] else "关",
-                opts["gif_max_frames"],
-                opts["gif_grid_columns"] or "自动",
-                opts["gif_cells_per_grid"],
-                gif_cap,
-            ),
             "视频阅读：%s（精度 %s，选帧 %s；最多 %d 帧，每张 %s 列，每张宫格 %d 格 → 总容量 %d 帧）"
             % (
                 "开" if opts["enable_video"] else "关",
@@ -1138,12 +1028,3 @@ class VideoUnderstandingPlugin(star.Star):
             "单格小于 %d px 时小字会看不清，想看清字幕请减少每张宫格格数。" % MIN_LEGIBLE_CELL_W,
         ]
         yield event.plain_result("\n".join(lines))
-
-
-def _read_head(path: str, n: int = 6) -> bytes:
-    """读文件头 n 字节，用来按魔数判断类型。"""
-    try:
-        with open(path, "rb") as fh:
-            return fh.read(n)
-    except OSError:
-        return b""

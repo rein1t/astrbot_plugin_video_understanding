@@ -1,4 +1,4 @@
-"""配置表校验：有限取值必须全部是下拉菜单（string + options）。"""
+"""配置表校验：分组结构 + 有限取值必须是下拉菜单 / 滑条。"""
 
 from __future__ import annotations
 
@@ -16,15 +16,38 @@ install()
 
 from core import selector  # noqa: E402
 
+GROUPS = {"basic", "links", "video", "layout", "advanced"}
+
+
+def flatten(schema: dict) -> dict:
+    """把分组 schema 摊平成 {键: 配置项}。"""
+    out: dict = {}
+    for key, spec in schema.items():
+        if spec.get("type") == "object":
+            out.update(flatten(spec.get("items") or {}))
+        else:
+            out[key] = spec
+    return out
+
 
 class ConfSchemaTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        cls.items = flatten(cls.schema)
+
+    def test_groups(self) -> None:
+        self.assertEqual(GROUPS, set(self.schema))
+        for gid, spec in self.schema.items():
+            with self.subTest(group=gid):
+                self.assertEqual("object", spec.get("type"))
+                self.assertTrue(spec.get("description"), "%s 缺分组标题" % gid)
+                self.assertTrue(spec.get("hint"), "%s 缺分组说明" % gid)
+                self.assertIsInstance(spec.get("items"), dict)
+                self.assertTrue(spec["items"])
 
     def test_expected_keys(self) -> None:
         expected = {
-            "enable_gif",
             "enable_video",
             "enable_link_parse",
             "send_link_video",
@@ -50,19 +73,16 @@ class ConfSchemaTest(unittest.TestCase):
             "video_max_duration_sec",
             "video_timeout_sec",
             "video_sec_per_frame",
-            "gif_max_frames",
-            "gif_cells_per_grid",
-            "gif_grid_columns",
             "raise_image_compress_limit",
             "show_labels",
             "ffmpeg_path",
         }
-        self.assertEqual(expected, set(self.schema))
+        self.assertEqual(expected, set(self.items))
 
     def test_finite_values_are_dropdowns_or_sliders(self) -> None:
         free_text = {"ffmpeg_path", "bili_cookies", "douyin_cookies"}
         special = {"video_provider_id"}
-        for key, spec in self.schema.items():
+        for key, spec in self.items.items():
             with self.subTest(key=key):
                 if spec.get("type") == "int":
                     # 数值项必须是带 min/max/step 的滑条，且默认值落在区间内。
@@ -113,12 +133,10 @@ class ConfSchemaTest(unittest.TestCase):
             "link_timeout": (10, 600, 10, 90),
             "link_max_mb": (10, 500, 10, 80),
             "video_sec_per_frame": (1, 30, 1, 4),
-            "gif_max_frames": (2, 48, 1, 12),
-            "gif_cells_per_grid": (0, 24, 1, 9),
         }
         for key, (lo, hi, step, default) in expected.items():
             with self.subTest(key=key):
-                spec = self.schema[key]
+                spec = self.items[key]
                 self.assertEqual("int", spec["type"])
                 self.assertEqual(
                     {"min": lo, "max": hi, "step": step}, spec["slider"]
@@ -126,26 +144,33 @@ class ConfSchemaTest(unittest.TestCase):
                 self.assertEqual(default, spec["default"])
 
     def test_send_link_video_default_on(self) -> None:
-        spec = self.schema["send_link_video"]
+        spec = self.items["send_link_video"]
         self.assertEqual("bool", spec["type"])
         self.assertIs(True, spec["default"])
 
     def test_tier_and_mode(self) -> None:
-        self.assertEqual(["low", "medium", "high"], self.schema["quality_tier"]["options"])
-        self.assertEqual("low", self.schema["quality_tier"]["default"])
-        self.assertEqual(["auto", "uniform", "scene"], self.schema["select_mode"]["options"])
-        self.assertEqual("auto", self.schema["select_mode"]["default"])
+        self.assertEqual(["low", "medium", "high"], self.items["quality_tier"]["options"])
+        self.assertEqual("low", self.items["quality_tier"]["default"])
+        self.assertEqual(["auto", "uniform", "scene"], self.items["select_mode"]["options"])
+        self.assertEqual("auto", self.items["select_mode"]["default"])
 
     def test_video_provider_is_dynamic_selector(self) -> None:
-        spec = self.schema["video_provider_id"]
+        spec = self.items["video_provider_id"]
         self.assertEqual("视频理解模型", spec["description"])
         self.assertEqual("string", spec["type"])
         self.assertEqual("select_provider", spec["_special"])
         self.assertEqual("", spec["default"])
         self.assertNotIn("options", spec)
 
+    def test_no_parser_mention(self) -> None:
+        """主人要求：配置里不要再提别的解析插件。"""
+        text = (ROOT / "_conf_schema.json").read_text(encoding="utf-8")
+        banned = "万能" + "解析器"
+        self.assertNotIn(banned, text)
+        self.assertNotIn("astrbot_plugin_parser", text)
+
     def test_defaults_resolve_to_low_tier(self) -> None:
-        conf = {k: v.get("default") for k, v in self.schema.items()}
+        conf = {k: v.get("default") for k, v in self.items.items()}
         eff = selector.resolve_options(conf)
         self.assertEqual("low", eff["tier"])
         self.assertEqual("auto", eff["select_mode"])

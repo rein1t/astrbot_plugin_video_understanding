@@ -133,7 +133,7 @@ def resolve_ffmpeg(configured: str = "") -> str | None:
         logger.info("视频理解插件使用 ffmpeg：%s", result)
     else:
         logger.warning(
-            "视频理解插件没找到 ffmpeg：视频抽帧不可用（GIF 仍可用 Pillow 处理）。"
+            "视频理解插件没找到 ffmpeg：视频抽帧不可用。"
             "请确认 imageio-ffmpeg 已安装，或在插件配置里填 ffmpeg_path。"
         )
     return result
@@ -167,7 +167,7 @@ def run_ffmpeg(
     Args:
         args: 不含可执行文件本身的参数列表。
         timeout: 超时秒数，超时直接 kill。
-        input_bytes: 需要从 stdin 喂进去的字节（GIF 走管道时用）。
+        input_bytes: 需要从 stdin 喂进去的字节。
 
     Returns:
         (returncode, stdout, stderr_text)

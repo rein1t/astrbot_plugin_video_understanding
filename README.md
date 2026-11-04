@@ -1,4 +1,4 @@
-# 视频理解（变化分选帧）
+# 视频理解
 
 > 插件 ID：`astrbot_plugin_video_understanding`
 
@@ -19,7 +19,7 @@ AstrBot 原生对视频只把一段文字 `[Video Attachment: name x.mp4, path .
 不会为了凑数硬塞同色帧。
 
 > 本插件 fork 自 `astrbot_plugin_media_reader` v1.2.0（作者：QQ Agent 项目组），
-> 保留其自动注入、`read_gif` / `read_video` 工具、
+> 保留其自动注入、`read_video` 工具、
 > 宫格拼图与降级链路；视频选帧换成了
 > [dsh-see-now](https://github.com/SAOS-3624/dsh-see-now) 的变化分选算法（Apache-2.0）。
 > 来源与许可见下文「来源与许可」。
@@ -51,11 +51,11 @@ AstrBot 原生对视频只把一段文字 `[Video Attachment: name x.mp4, path .
 ### 3. 保留底座的完整链路
 
 - **自动注入**（默认开）：用户发来视频时，在 `OnLLMRequestEvent` 里处理并塞进本次请求；
-- **AI 工具**：`read_video` / `read_gif`，可指定路径或链接、可临时加帧；
+- **AI 工具**：`read_video`，可指定路径或链接、可临时加帧；
 - **宫格**：带 `t=1.5s` 时间戳，帧多了均衡拆成多张图，不挤成看不清的小格；
 - **降级**：没 ffmpeg、超时长、抽帧超时/失败、拼图失败都不会卡住会话；
-- **把视频发回群**（默认开）：链接解析成功后，像「万能解析器」一样把下载到的
-  视频作为一条视频消息发到当前会话；配置 `send_link_video` 可关；
+- **把视频发回群**（默认开）：链接解析成功后，把下载到的视频作为一条视频消息
+  发到当前会话；配置 `send_link_video` 可关；
 - **会话级开关**：`/关闭解析` 关掉当前群的链接解析，`/开启解析` 恢复（管理员可用，
   状态落在 `data/plugin_data/…/sessions.json`，重启不丢）；
 - **自检**：`/vustatus`（别名 `媒体状态`）。
@@ -64,7 +64,7 @@ AstrBot 原生对视频只把一段文字 `[Video Attachment: name x.mp4, path .
 
 `_conf_schema.json` 里的枚举 / 档位一律是 `"type": "string"` + `"options": [...]`，
 AstrBot 面板直接渲染下拉；纯数值项用 `"type": "int"` + `"slider": {min, max, step}`
-渲染成滑条（链接超时、单条大小、等距抽帧间隔、GIF 最大帧数、GIF 每宫格格数）。
+渲染成滑条（链接超时、单条大小、等距抽帧间隔）。
 只有 `ffmpeg_path` / 两个 cookie 是自由文本；`video_provider_id` 用 AstrBot 的
 动态 provider 下拉（`_special: "select_provider"`），列出当前已配置的模型。
 
@@ -73,16 +73,16 @@ AstrBot 面板直接渲染下拉；纯数值项用 `"type": "int"` + `"slider": 
 默认留空，跟随当前对话模型，把宫格图直接塞给主模型。配置 `video_provider_id`
 后，插件先用选中的 provider 看宫格图生成一段 `<video_analysis>` 分析文字，
 再把文字交给主模型回答；主模型因此不需要支持图片。专用模型调用失败、超时或
-没返回内容时，自动回退为直接塞图，不阻断本次回答。GIF 不受这个选项影响。
+没返回内容时，自动回退为直接塞图，不阻断本次回答。
 
 ### 6. B 站 / 抖音链接
 
 消息里带 B 站或抖音链接时（`b23.tv`、`bilibili.com`、`v.douyin.com`、`iesdouyin.com`），
 插件**自己**把视频解析、下载到本地（`core/bili.py`、`core/douyin.py`），再走同一条
-抽帧 / 宫格 / 注入链路。**不需要另装「万能解析器」**：
+抽帧 / 宫格 / 注入链路。**解析能力内置，不需要另装其他插件**：
 
 - **群里只发一条链接、不带唤醒词**：不必 @Bot 或加「鱼」，插件也会把视频下下来
-  直接发回群里（`send_link_video` 开启时；这就是「像万能解析器」的行为）；
+  直接发回群里（`send_link_video` 开启时）；
 - 想让 Bot 顺便**看懂并回答**，再带唤醒前缀发一次（如 `鱼 https://b23.tv/…`），
   这次会抽帧、生成宫格并让模型复述画面；
 - 引用一条消息后再发链接（引用里的链接也算）；
@@ -107,9 +107,6 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 
 > B 站匿名一般最高只能拿到 480P（视频理解只抽帧看图，480P 够用）；填了
 > `bili_cookies` 才会拿 720P/1080P。抖音会自动领匿名 `ttwid`，通常无需 cookie。
->
-> 如果服务器上同时装了「万能解析器」，建议在它的配置里把 B 站/抖音关掉，
-> 否则同一条链接会被两个插件各下载一次。
 
 ### 7. 会话指令
 
@@ -119,7 +116,7 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 | `/关闭解析` | 关闭**当前会话**的 B 站/抖音链接解析（管理员指令） |
 | `/开启解析` | 恢复当前会话的链接解析（管理员指令） |
 
-会话开关只影响链接解析（GIF / 视频消息不受影响），状态写在
+会话开关只影响链接解析（视频消息不受影响），状态写在
 `data/plugin_data/astrbot_plugin_video_understanding/sessions.json`，重载/重启不丢。
 
 ## 算法
@@ -147,31 +144,65 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 
 ## 配置
 
-在 AstrBot WebUI 的插件配置页里改。枚举是下拉，纯数值项是滑条。**`0` 表示跟随档位**
-（宫格/边长三项例外：`0` 分别表示不拆图 / 自动列数 / 不限制边长）；`-1` 只用于
-宫格/边长这三项，表示跟随档位。
+在 AstrBot WebUI 的插件配置页里改。配置分成 5 组（面板上带边框的五块），枚举是
+下拉，纯数值项是滑条。**`0` 表示跟随档位**（宫格/边长三项例外：`0` 分别表示不拆图 /
+自动列数 / 不限制边长）；`-1` 只用于宫格/边长这三项，表示跟随档位。
 
-### 基础
+分组在配置文件里是嵌套 dict（`basic` / `links` / `video` / `layout` / `advanced`）；
+插件读取时会自动摊平成一层，旧版平铺配置也兼容。
+
+### 基础开关（basic）
 
 | 配置项 | 默认 | 说明 |
 | --- | --- | --- |
-| `enable_gif` | `true` | GIF 阅读总开关 |
 | `enable_video` | `true` | 视频阅读总开关 |
 | `enable_link_parse` | `true` | B 站/抖音链接解析（内置，不依赖别的插件） |
-| `send_link_video` | `true` | 解析成功后把视频发回当前会话（像万能解析器；关掉只给模型看） |
+| `send_link_video` | `true` | 解析成功后把视频发回当前会话（关掉只给模型看） |
+| `auto_inject` | `true` | 自动注入；关掉后只能靠模型调工具 |
+
+### 链接解析（links）
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
 | `link_timeout` | `90` | 链接解析 + 下载的总超时（秒），滑条 10–600，步长 10 |
 | `link_quality` | `"480p"` | 期望清晰度；B 站匿名一般最高 480P |
 | `link_max_mb` | `80` | 单条链接视频大小上限（MB），滑条 10–500，步长 10 |
 | `link_max_minutes` | `"10"` | 单条链接视频时长上限（分钟），下拉 1/3/5/10/20/30 |
 | `bili_cookies` | `""` | B 站 cookie（`SESSDATA=…`），留空匿名 480P |
 | `douyin_cookies` | `""` | 抖音 cookie，一般留空（插件会自动领 ttwid） |
-| `auto_inject` | `true` | 自动注入；关掉后只能靠模型调工具 |
+
+### 视频抽帧（video）
+
+| 配置项 | 默认 | 可选值 / 说明 |
+| --- | --- | --- |
+| `quality_tier` | `low` | `low` / `medium` / `high` |
+| `select_mode` | `auto` | `auto` / `uniform` / `scene` |
+| `decode_fps` | `0` | 0=跟随档位；4/6/8/10/12 |
+| `cut_abs` | `0` | 0=跟随档位；8/12/16/20/24 |
+| `cut_min_gap_ms` | `0` | 0=跟随档位；300/400/500/600/800 毫秒 |
+| `integral_seconds` | `0` | 0=跟随档位；2/3/4/5 秒（积分窗口） |
+| `video_max_frames` | `0` | 0=跟随档位；6/9/12/16/20/24/32/48 |
+| `video_sec_per_frame` | `4` | 仅 `uniform` / 超时长退化时生效；滑条 1–30 秒 |
+| `video_max_duration_sec` | `0` | 0=跟随档位；300/600/900/1800/3600 秒 |
+| `video_timeout_sec` | `0` | 0=跟随档位；90/120/180/240/300 秒 |
+
+### 宫格与显示（layout）
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `max_images` | `0` | 0=跟随档位；1/2/3/4 张 |
+| `video_cells_per_grid` | `-1` | -1=跟随档位；0=不拆图；4/6/8/9/12/16/24 |
+| `video_grid_columns` | `-1` | -1=跟随档位；0=自动；2–6 列 |
+| `image_max_edge` | `-1` | -1=跟随档位；0=不限制；960/1280/1600/1920/2048 |
 | `raise_image_compress_limit` | `true` | 加载时把 AstrBot 图片压缩上限抬到 2048 |
 | `show_labels` | `true` | 宫格上标 `t=1.5s` 时间戳 |
-| `ffmpeg_path` | `""` | 手填 ffmpeg 路径，留空自动探测（唯一自由文本） |
-| `video_provider_id` | `""` | 视频理解模型；留空跟随当前对话模型（provider 动态下拉） |
 
-### 视频理解模型（可选）
+### 高级（advanced）
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `video_provider_id` | `""` | 视频理解模型；留空跟随当前对话模型（provider 动态下拉） |
+| `ffmpeg_path` | `""` | 手填 ffmpeg 路径，留空自动探测（唯一自由文本） |
 
 `video_provider_id` 是 AstrBot 的 provider 动态下拉（`_special: "select_provider"`），
 不是固定 options，面板会列出当前已配置的 provider 和模型名。留空 = 跟随当前
@@ -186,43 +217,6 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 
 这样主模型即使不支持图片也能回答视频内容。专用模型超时/报错/空回复时，
 插件会记录日志并回退为「直接塞图」，不会让本次会话失败。
-
-### 选帧
-
-| 配置项 | 默认 | 可选值 / 说明 |
-| --- | --- | --- |
-| `quality_tier` | `low` | `low` / `medium` / `high` |
-| `select_mode` | `auto` | `auto` / `uniform` / `scene` |
-| `decode_fps` | `0` | 0=跟随档位；4/6/8/10/12 |
-| `cut_abs` | `0` | 0=跟随档位；8/12/16/20/24 |
-| `cut_min_gap_ms` | `0` | 0=跟随档位；300/400/500/600/800 毫秒 |
-| `integral_seconds` | `0` | 0=跟随档位；2/3/4/5 秒（积分窗口） |
-| `video_max_frames` | `0` | 0=跟随档位；6/9/12/16/20/24/32/48 |
-| `max_images` | `0` | 0=跟随档位；1/2/3/4 张 |
-| `video_sec_per_frame` | `4` | 仅 `uniform` / 超时长退化时生效；滑条 1–30 秒 |
-
-### 宫格与尺寸
-
-| 配置项 | 默认 | 说明 |
-| --- | --- | --- |
-| `video_cells_per_grid` | `-1` | -1=跟随档位；0=不拆图；4/6/8/9/12/16/24 |
-| `video_grid_columns` | `-1` | -1=跟随档位；0=自动；2–6 列 |
-| `image_max_edge` | `-1` | -1=跟随档位；0=不限制；960/1280/1600/1920/2048 |
-
-### 时长与超时
-
-| 配置项 | 默认 | 说明 |
-| --- | --- | --- |
-| `video_max_duration_sec` | `0` | 0=跟随档位；300/600/900/1800/3600 秒 |
-| `video_timeout_sec` | `0` | 0=跟随档位；90/120/180/240/300 秒 |
-
-### GIF
-
-| 配置项 | 默认 | 说明 |
-| --- | --- | --- |
-| `gif_max_frames` | `12` | 一次最多抽几帧，滑条 2–48 |
-| `gif_cells_per_grid` | `9` | 每张宫格最多几格，滑条 0–24；0=不拆图 |
-| `gif_grid_columns` | `0` | 0=自动；2–6 列 |
 
 ## 安装
 
@@ -244,10 +238,9 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 
 ### 链接解析（内置）
 
-B 站/抖音链接解析是**插件自带**的，不依赖「万能解析器」，装好本插件就能用。
+B 站/抖音链接解析是**插件自带**的，装好本插件就能用。
 `/vustatus` 里会显示 `链接解析：开（内置 B 站/抖音，超时 90 秒，清晰度 480p，…）`、
 `本会话链接解析：开`、`解析后发视频：开`。
-如果服务器上同时装了「万能解析器」，建议把它配置里的 B 站/抖音关掉，避免同一条链接被下载两次。
 
 ### 装完自检
 
@@ -318,7 +311,7 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
   `视频理解模型：跟随当前对话模型`；再用真实 QQ 消息让它 `read_video` 读服务器上的
   640×360 / 10s 样片，返回 4 帧宫格与「硬切 2、积分补帧 1、首尾 1」说明。
 - **真机自动注入（2026-11-04 13:51:47）**：群里引用一条视频、@Bot 说「看看这个」，
-  日志出现 `视频理解：注入 1 张图、1 段说明（GIF 0 个，视频 1 个）`；模型随即复述了
+  日志出现 `视频理解：注入 1 张图、1 段说明`；模型随即复述了
   画面内容（左侧三块科比、12 秒处淡出），说明宫格图确实进了模型上下文。AstrBot
   MainPID 312496 全程未变（热加载生效，没有重启）。
 - **链接解析（2026-11-04）**：14:16 先用「借解析器」版本在真机跑通（`b23.tv` →
@@ -343,7 +336,7 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
 
 | 情况 | 行为 |
 | --- | --- |
-| 没有 ffmpeg | 视频只回文字说明；GIF 正常（走 Pillow） |
+| 没有 ffmpeg | 视频只回文字说明 |
 | 视频超过时长上限 | 退化为等距抽帧，注明「仅抽帧、未做变化分选帧」 |
 | 解码/打分超时 | 放弃变化分选，退回等距抽帧；再失败只回文字 |
 | 选中帧回抽失败 | 退回等距抽帧；仍失败附首帧 |
@@ -367,7 +360,7 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
 
 ## 来源与许可
 
-本插件包含两个来源：
+本插件包含三个来源：
 
 1. **dsh-see-now**（<https://github.com/SAOS-3624/dsh-see-now>）
    - Copyright 2026 SAOS-3624
@@ -377,7 +370,7 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
    - 完整许可证与 NOTICE 见 `third_party/see-now/LICENSE`、`third_party/see-now/NOTICE`。
 
 2. **astrbot_plugin_media_reader v1.2.0**（作者：QQ Agent 项目组）
-   - 本插件以其为底座 fork，保留自动注入、工具、宫格、GIF 阅读、降级与 ffmpeg 探测链路。
+   - 本插件以其为底座 fork，保留自动注入、工具、宫格、降级与 ffmpeg 探测链路。
    - 原分发包内**未附 LICENSE 文件**；本仓库只注明来源，不对底座代码另作授权声明。
    - 如果要二次分发/上架，请先与原作者确认底座代码的授权。
 
@@ -389,10 +382,16 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
      均为独立实现，没有搬运其源码；`tests/fixtures/` 中的样本是公开接口返回结构。
    - 特此注明参考来源，以尊重原作者的调研劳动。
 
+4. **插件封面**（`logo.png`）
+   - 取自「大肥鱼」表情包「10N11_大调查（放大镜）」的一帧，白色背景裁切；
+   - 作者：B 站 **可以叫我云大人**（<https://space.bilibili.com/103739>），
+     作品站 <https://kiriyuki.com>；大肥鱼角色设计基于 ZipZipPipe 与 上善无形；
+   - 表情素材版权归原作者所有，仅作非商业性封面引用并保留署名；不销售、不单独收费。
+
 **授权情况（2026-11-04 更新）**：原始分发包 `astrbot_plugin_media_reader.zip`（v1.2.0）
 内没有 LICENSE / NOTICE / 仓库地址 / 联系方式；GitHub、Gitee、插件市场均未检索到
-同名公开仓库。逐行比对显示本插件与底座代码约 95% 逐字重合（`core/gif_reader.py`、
-`core/grid.py` 为 100%），因此不能视为独立实现。
+同名公开仓库。逐行比对显示本插件与底座代码约 95% 逐字重合（`core/grid.py` 为 100%），
+因此不能视为独立实现。
 
 - 2026-11-04，项目主人确认**已取得原作者对该底座的授权**，因此本插件可以发布、上架；
 - 发布时保留根目录 `NOTICE` 与 `third_party/see-now/LICENSE`，并在 README 中继续注明
@@ -408,9 +407,8 @@ astrbot_plugin_video_understanding/
 │   ├── selector.py         档位预设、流式解码打分、切点/积分/兜底选帧、预算裁剪
 │   ├── video_reader.py     探元信息、等距抽帧、按时间点回抽（select / seek）
 │   ├── grid.py             布局算法 + Pillow 拼图
-│   ├── media.py            纯计算层：describe_gif / describe_video / compose_grids
+│   ├── media.py            纯计算层：describe_video / compose_grids
 │   ├── vision.py           视频理解模型调用：提示词、临时图、清理
-│   ├── gif_reader.py       GIF 纯字节解析 + Pillow 抽帧
 │   ├── links.py            链接识别 / 描述 / 抓取入口（超时与错误文案）
 │   ├── sites.py            按域名分派 B 站 / 抖音
 │   ├── bili.py             B 站：领游客 cookie、view/playurl、选流、下载
@@ -418,6 +416,7 @@ astrbot_plugin_video_understanding/
 │   ├── http.py             共享 httpx 客户端、JSON、流式下载与大小限制
 │   ├── site_types.py       SiteVideo 数据类
 │   ├── sessions.py         会话级开关的落盘读写（sessions.json）
+│   ├── config_view.py      分组配置的扁平化视图（兼容旧平铺配置）
 │   └── ffmpeg_path.py      ffmpeg 探测 + 调用 + 元信息解析
 ├── tests/
 │   ├── make_bench.py       生成硬切 / 一镜到底 / 静止 / 60s 基准视频
@@ -430,10 +429,12 @@ astrbot_plugin_video_understanding/
 │   ├── test_douyin.py      抖音解析单测（固定样本 + MockTransport）
 │   ├── fixtures/           bili_view / bili_playurl / spi / douyin_router 样本
 │   ├── test_sessions.py    会话开关落盘单测
-│   ├── test_config.py      配置表下拉/滑条/默认值校验
+│   ├── test_config.py      配置表分组/下拉/滑条/默认值校验
+│   ├── test_config_view.py 分组配置扁平化单测
 │   └── _stub.py            脱离 AstrBot 的 import 桩
 ├── third_party/see-now/    Apache-2.0 LICENSE + NOTICE
 ├── NOTICE                  第三方组件汇总
+├── logo.png                插件封面（大肥鱼表情包「大调查」一帧，署名见 NOTICE）
 ├── _conf_schema.json       配置声明（下拉菜单 + 数值滑条）
 ├── metadata.yaml           插件元信息
 └── requirements.txt        imageio-ffmpeg / pillow / httpx

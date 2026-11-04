@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把 GIF / 视频统一转成「若干张宫格图 + 一段文字说明」。
+"""把视频转成「若干张宫格图 + 一段文字说明」。
 
 这一层只做纯计算，不碰 AstrBot 的事件对象，方便脱离框架单测。
 
@@ -18,11 +18,9 @@ import tempfile
 from astrbot.api import logger
 
 from .ffmpeg_path import probe_media, resolve_ffmpeg
-from .gif_reader import extract_frames as extract_gif_frames
-from .gif_reader import is_gif, probe_gif, sample_indices
 from . import selector
 from .grid import MIN_LEGIBLE_CELL_W, compose_grid, single_png
-from .video_reader import extract_frames_at, extract_video_frames, grab_cover, is_video_path
+from .video_reader import extract_frames_at, extract_video_frames, grab_cover
 
 
 def human_size(n: int) -> str:
@@ -148,137 +146,6 @@ def compose_grids(
     return out
 
 
-def describe_gif(
-    data: bytes,
-    *,
-    max_frames: int = 9,
-    columns: int = 0,
-    max_edge: int = 0,
-    edge_limit: int = 0,
-    show_labels: bool = True,
-    cells_per_grid: int = 0,
-    max_images: int = 1,
-) -> dict:
-    """解析 GIF，产出宫格图与文字说明。
-
-    Args:
-        data: GIF 字节。
-        max_frames: 最多抽几帧。
-        columns: 宫格列数，<=0 自动。
-        max_edge: 输出图最长边，0 = 自动。
-        edge_limit: 外部上限（AstrBot 图片压缩上限），0 = 不限制。
-        show_labels: 是否标时间戳。
-        cells_per_grid: 每张宫格最多几格，<=0 不拆。
-        max_images: 最多出几张宫格图。
-
-    Returns:
-        dict: ok / pngs / png / note / meta。pngs 是 PNG 字节列表，
-        png 是第一张（没有则为 None，为兼容单图调用方保留）。
-    """
-    if not is_gif(data):
-        return {"ok": False, "pngs": [], "png": None, "note": "这不是一个 GIF 文件。", "meta": {}}
-
-    info = probe_gif(data)
-    frames_total = int(info.get("frames") or 0)
-    duration_ms = int(info.get("duration_ms") or 0)
-    loop = info.get("loop")
-    width = int(info.get("width") or 0)
-    height = int(info.get("height") or 0)
-
-    head = "[GIF] %d×%d，共 %d 帧，总时长 %s，文件 %s" % (
-        width,
-        height,
-        frames_total,
-        fmt_sec(duration_ms / 1000.0),
-        human_size(len(data)),
-    )
-    if loop is None:
-        head += "，不循环"
-    elif int(loop) == 0:
-        head += "，无限循环"
-    else:
-        head += "，循环 %d 次" % int(loop)
-
-    if frames_total <= 1:
-        png = None
-        try:
-            import io as _io
-
-            from PIL import Image
-
-            with Image.open(_io.BytesIO(data)) as im:
-                png = single_png(im.convert("RGB"), max_edge=max_edge, edge_limit=edge_limit)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("静态 GIF 解码失败：%s", exc)
-        note = head + "。这是一张静态图，没有动画帧。"
-        pngs = [png] if png else []
-        return {"ok": png is not None, "pngs": pngs, "png": png, "note": note, "meta": info}
-
-    picked = extract_gif_frames(data, max_frames=max_frames, max_edge=max_edge or 0)
-    if not picked:
-        logger.warning("GIF 抽帧失败，尝试用 ffmpeg 取首帧")
-        png = _ffmpeg_first_frame(data, max_edge=max_edge or 640)
-        note = head + "。抽帧失败，只附上了首帧。"
-        pngs = [png] if png else []
-        return {"ok": png is not None, "pngs": pngs, "png": png, "note": note, "meta": info}
-
-    times = [t for (_i, t, _im) in picked]
-    images = [im for (_i, _t, im) in picked]
-    plans: list[dict] = []
-    pngs = compose_grids(
-        images,
-        times,
-        columns=columns,
-        cells_per_grid=cells_per_grid,
-        max_images=max_images,
-        max_edge=max_edge,
-        edge_limit=edge_limit,
-        show_labels=show_labels,
-        plans=plans,
-    )
-    if not pngs:
-        png = single_png(images[0], max_edge=max_edge, edge_limit=edge_limit)
-        note = head + "。宫格拼图失败，只附上了首帧。"
-        pngs = [png] if png else []
-        return {"ok": png is not None, "pngs": pngs, "png": png, "note": note, "meta": info}
-
-    idx_desc = "、".join(str(i) for i in sample_indices(frames_total, len(picked)))
-    note = (
-        head
-        + "。下面%s按时间顺序等距抽取了 %d 帧（第 %s 帧）" % (_grid_count_word(len(pngs)), len(picked), idx_desc)
-        + ("，%s" % _layout_sentence(plans) if plans else "")
-        + "。每格左上角标注了该帧在动画里的时间点，请按格子顺序理解动作变化。"
-    )
-    return {"ok": True, "pngs": pngs, "png": pngs[0], "note": note, "meta": info}
-
-
-def _ffmpeg_first_frame(data: bytes, *, max_edge: int = 640) -> bytes | None:
-    """GIF 用 ffmpeg 取首帧（Pillow 失败时的兜底）。"""
-    from .ffmpeg_path import run_ffmpeg
-    from .video_reader import _png_blobs_to_images, _split_png_stream
-
-    vf = (
-        "scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease"
-        % (max_edge, max_edge)
-    )
-    code, out, _err = run_ffmpeg(
-        [
-            "-i", "pipe:0",
-            "-frames:v", "1",
-            "-vf", vf,
-            "-f", "image2pipe",
-            "-vcodec", "png",
-            "-",
-        ],
-        timeout=20.0,
-        input_bytes=data,
-    )
-    if code != 0 or not out:
-        return None
-    imgs = _png_blobs_to_images(_split_png_stream(out)[:1])
-    return single_png(imgs[0], max_edge=max_edge) if imgs else None
-
-
 def describe_video(
     path: str,
     *,
@@ -348,7 +215,7 @@ def describe_video(
             "png": None,
             "note": (
                 "[视频] 收到视频，但本机没有可用的 ffmpeg，无法抽帧看画面。"
-                "（GIF 不受影响，走 Pillow 解码。）"
+                "请确认 imageio-ffmpeg 已安装，或在插件配置里填 ffmpeg_path。"
             ),
             "meta": {},
         }
@@ -536,30 +403,3 @@ def save_png_temp(png: bytes, *, prefix: str = "media_reader_") -> str | None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("临时 PNG 写盘失败：%s", exc)
         return None
-
-
-def read_file_bytes(path: str, *, limit: int = 64 * 1024 * 1024) -> bytes | None:
-    """读文件字节，超过 limit 直接拒绝（防止几百 MB 的 GIF 打满内存）。"""
-    try:
-        if os.path.getsize(path) > limit:
-            logger.warning("文件超过 %s，拒绝读取：%s", human_size(limit), path)
-            return None
-        with open(path, "rb") as fh:
-            return fh.read()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("读取文件失败 %s：%s", path, exc)
-        return None
-
-
-def sniff_kind(path: str) -> str:
-    """判断路径是 gif / video / image / unknown。"""
-    if is_video_path(path):
-        return "video"
-    try:
-        with open(path, "rb") as fh:
-            head = fh.read(6)
-    except Exception:  # noqa: BLE001
-        return "unknown"
-    if head in (b"GIF87a", b"GIF89a"):
-        return "gif"
-    return "image"

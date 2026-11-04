@@ -22,16 +22,16 @@ astrbot_plugin_video_understanding — 第三方组件说明
    作者：QQ Agent 项目组
    来源：原始分发包（v1.2.0 zip）；原包内未附 LICENSE 文件。
 
-   本插件以其为底座 fork，保留自动注入、read_gif / read_video 工具、
-   宫格拼图、GIF 阅读、ffmpeg 探测与降级链路；视频选帧部分已替换为上述
-   dsh-see-now 的变化分选算法。
+   本插件以其为底座 fork，保留自动注入、read_video 工具、宫格拼图、
+   ffmpeg 探测与降级链路；视频选帧部分已替换为上述 dsh-see-now 的变化分选
+   算法，GIF 阅读已移除。
 
    本仓库只注明该底座的来源，不对其代码另作授权声明。二次分发或上架前，
    请与原作者确认底座代码的授权条件。
 
    2026-11-04 核查：原始分发包内无 LICENSE / NOTICE / 仓库地址 / 联系方式，
    GitHub、Gitee、插件市场均未检索到同名公开仓库；逐行比对显示本插件与其
-   Python 代码约 95% 逐字重合（gif_reader.py、grid.py 为 100%）。
+   Python 代码约 95% 逐字重合（grid.py 为 100%）。
    2026-11-04 项目主人确认已取得原作者授权，本插件可以发布、上架；发布时
    保留本 NOTICE，并继续注明底座来源与作者。
 
@@ -46,3 +46,16 @@ astrbot_plugin_video_understanding — 第三方组件说明
    core/http.py 均为独立实现，未搬运其源码。特此注明参考来源。
 
 除上述组件各自的许可证外，本仓库未额外声明许可证。
+
+4. 插件封面（logo.png）
+   --------------------
+   封面取自「大肥鱼」表情包「10N11_大调查（放大镜）」的一帧，白色背景裁切。
+   表情包作者：B 站 可以叫我云大人（https://space.bilibili.com/103739）
+   作品站：https://kiriyuki.com
+   大肥鱼角色设计基于 ZipZipPipe（https://space.bilibili.com/4168597）与
+   上善无形（https://space.bilibili.com/4456176）。
+
+   该表情素材版权归原作者所有；本插件仅在封面中非商业性引用并保留署名，
+   按作者要求保留作者链接与网站，不销售、不单独收费。若原作者有异议，
+   请联系仓库维护者删除或替换。表情包展示页：
+   https://kiriyuki.com/showcase?p=%E5%A4%A7%E8%82%A5%E9%B1%BC
