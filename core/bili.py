@@ -242,6 +242,8 @@ async def resolve(
             "BV%s" % bvid if bvid else "av%s" % aid
         )
         author = ((data.get("owner") or {}).get("name") or "").strip()
+        desc = (data.get("desc") or "").strip()
+        page_count = max(1, len(pages))
         cid = page.get("cid")
         if not cid:
             raise http.LinkError("没拿到这个分 P 的 cid")
@@ -275,7 +277,11 @@ async def resolve(
         # 带音频的成品加 -av 后缀，和「只抽帧」的无声缓存分开，互不覆盖。
         dest = cache_dir / (stem + ("-av.mp4" if with_audio else ".mp4"))
         if dest.is_file() and dest.stat().st_size > 0:
-            return SiteVideo(str(dest), title, author, duration, "哔哩哔哩", page_no)
+            return SiteVideo(
+            str(dest), title, author, duration, "哔哩哔哩", page_no,
+            bvid=bvid, aid=str(aid or ""), cid=int(cid),
+            desc=desc, pages=page_count,
+        )
 
         headers = {"Referer": ref}
         if with_audio:
@@ -287,4 +293,8 @@ async def resolve(
         else:
             await _download_stream(cli, stream, dest, headers=headers,
                                    max_bytes=max_bytes)
-        return SiteVideo(str(dest), title, author, duration, "哔哩哔哩", page_no)
+        return SiteVideo(
+            str(dest), title, author, duration, "哔哩哔哩", page_no,
+            bvid=bvid, aid=str(aid or ""), cid=int(cid),
+            desc=desc, pages=page_count,
+        )

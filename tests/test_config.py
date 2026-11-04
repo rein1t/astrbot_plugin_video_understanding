@@ -16,7 +16,7 @@ install()
 
 from core import selector  # noqa: E402
 
-GROUPS = {"basic", "links", "video", "layout", "advanced"}
+GROUPS = {"basic", "links", "text", "video", "layout", "advanced"}
 
 
 def flatten(schema: dict) -> dict:
@@ -57,6 +57,12 @@ class ConfSchemaTest(unittest.TestCase):
             "link_max_minutes",
             "bili_cookies",
             "douyin_cookies",
+            "bili_text_mode",
+            "asr_mode",
+            "asr_provider",
+            "asr_max_minutes",
+            "transcript_max_chars",
+            "desc_max_chars",
             "auto_inject",
             "quality_tier",
             "select_mode",
@@ -153,6 +159,32 @@ class ConfSchemaTest(unittest.TestCase):
         self.assertEqual("low", self.items["quality_tier"]["default"])
         self.assertEqual(["auto", "uniform", "scene"], self.items["select_mode"]["options"])
         self.assertEqual("auto", self.items["select_mode"]["default"])
+
+    def test_text_group_defaults(self) -> None:
+        expected = {
+            "bili_text_mode": (
+                ["off", "meta", "meta_subtitle"],
+                "meta_subtitle",
+            ),
+            "asr_mode": (["off", "missing_only", "always"], "missing_only"),
+            "asr_provider": (
+                ["auto", "astrbot", "bcut", "siliconflow"],
+                "auto",
+            ),
+            "asr_max_minutes": (["3", "5", "10", "20", "30"], "10"),
+            "transcript_max_chars": (
+                ["1000", "2000", "4000", "8000"],
+                "2000",
+            ),
+            "desc_max_chars": (["200", "400", "800"], "400"),
+        }
+        for key, (options, default) in expected.items():
+            with self.subTest(key=key):
+                spec = self.items[key]
+                self.assertEqual("string", spec["type"])
+                self.assertEqual(options, spec["options"])
+                self.assertEqual(default, spec["default"])
+                self.assertEqual(len(options), len(spec.get("labels") or []))
 
     def test_video_provider_is_dynamic_selector(self) -> None:
         spec = self.items["video_provider_id"]

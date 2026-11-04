@@ -50,8 +50,10 @@ from .core import links as links_mod
 from .core import media as media_mod
 from .core import sessions as sessions_mod
 from .core import selector
+from .core import transcript as transcript_mod
 from .core import vision
 from .core.config_view import flatten_config
+from .core.site_types import SiteVideo
 from .core.ffmpeg_path import resolve_ffmpeg
 from .core.grid import EDGE_CEILING, MIN_LEGIBLE_CELL_W
 from .core.video_reader import is_video_path
@@ -75,6 +77,10 @@ _AUTO_EDGE_WANT = 2048
 _PLUGIN_NAME = "astrbot_plugin_video_understanding"
 _LINK_CACHE_DIR = "link_cache"
 _LINK_CACHE_DAYS = 7
+
+# 字幕 / ASR 文字缓存：data/plugin_data/<插件名>/transcripts，保留 7 天。
+_TRANSCRIPT_CACHE_DIR = transcript_mod.CACHE_DIR_NAME
+_TRANSCRIPT_CACHE_DAYS = transcript_mod.CACHE_DAYS
 
 # 会话级「链接解析」开关（/开启解析、/关闭解析）落盘的文件名，
 # 与 link_cache 同级：data/plugin_data/<插件名>/sessions.json。
@@ -159,6 +165,8 @@ class VideoUnderstandingPlugin(star.Star):
         self._link_cache: dict[str, tuple[list[str], list[str], dict[str, str]]] = {}
         # 同一条消息的解析在途任务（on_message 与 on_llm_request 共用）。
         self._link_tasks: dict[str, asyncio.Task] = {}
+        # 路径 -> 站点元信息（B 站才有 bvid/cid/desc），字幕与 B 站信息从这里取。
+        self._link_sites: dict[str, SiteVideo] = {}
         # 会话级链接解析开关：umo -> False 表示该会话关掉了；缺省 = 开。
         self._session_links: dict[str, bool] = {}
         self._edge_limit_cache: int | None = None
@@ -188,6 +196,14 @@ class VideoUnderstandingPlugin(star.Star):
             self._cleanup_link_cache(self._link_cache_dir())
         except Exception as exc:  # noqa: BLE001
             logger.debug("视频理解：清理链接缓存失败（不影响使用）：%s", exc)
+        try:
+            removed = transcript_mod.cleanup_cache(
+                self._transcript_dir(), _TRANSCRIPT_CACHE_DAYS
+            )
+            if removed:
+                logger.info("视频理解：清理过期字幕/转写缓存 %d 条", removed)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("视频理解：清理字幕缓存失败（不影响使用）：%s", exc)
         self._load_session_links()
         # 预热图片压缩上限。AstrBot 是在调用 on_llm_request 钩子「之前」就把
         # image_compress_options.max_size 读进局部变量的，所以我们等到第一次
@@ -238,6 +254,18 @@ class VideoUnderstandingPlugin(star.Star):
         link_quality = (_cfg_str(raw, "link_quality", "480p") or "").strip().lower()
         if link_quality not in ("360p", "480p", "720p", "1080p"):
             link_quality = "480p"
+
+        def choice(key: str, default: str, allowed: tuple[str, ...]) -> str:
+            val = (_cfg_str(raw, key, default) or "").strip().lower()
+            return val if val in allowed else default
+
+        bili_text_mode = choice(
+            "bili_text_mode", "meta_subtitle", ("off", "meta", "meta_subtitle")
+        )
+        asr_mode = choice("asr_mode", "missing_only", ("off", "missing_only", "always"))
+        asr_provider = choice(
+            "asr_provider", "auto", ("auto", "astrbot", "bcut", "siliconflow")
+        )
         return {
             "enable_video": _cfg_bool(raw, "enable_video", True),
             "enable_link_parse": _cfg_bool(raw, "enable_link_parse", True),
@@ -248,6 +276,14 @@ class VideoUnderstandingPlugin(star.Star):
             "link_max_minutes": _cfg_int(raw, "link_max_minutes", 10, 1, 60),
             "bili_cookies": _cfg_str(raw, "bili_cookies", "").strip(),
             "douyin_cookies": _cfg_str(raw, "douyin_cookies", "").strip(),
+            "bili_text_mode": bili_text_mode,
+            "asr_mode": asr_mode,
+            "asr_provider": asr_provider,
+            "asr_max_minutes": _cfg_int(raw, "asr_max_minutes", 10, 1, 60),
+            "transcript_max_chars": _cfg_int(
+                raw, "transcript_max_chars", 2000, 200, 20000
+            ),
+            "desc_max_chars": _cfg_int(raw, "desc_max_chars", 400, 50, 4000),
             "auto_inject": _cfg_bool(raw, "auto_inject", True),
             "video_max_frames": eff["max_frames"],
             "video_grid_columns": eff["grid_columns"],
@@ -342,12 +378,283 @@ class VideoUnderstandingPlugin(star.Star):
                 "png": None,
                 "note": "[视频] 收到视频，但本机没有可用的 ffmpeg，无法抽帧看画面。",
             }
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             media_mod.describe_video,
             path,
             conf=opts,
             edge_limit=self._edge_limit(opts),
         )
+        # 文字增强是「锦上添花」：字幕、ASR 任何一步失败都只记日志，
+        # 不能影响已经抽好的宫格图。
+        try:
+            block = await self._text_block(path, opts)
+            if block:
+                result = dict(result)
+                result["text_note"] = block
+        except Exception as exc:  # noqa: BLE001
+            logger.info("视频理解：文字增强失败（不影响画面）：%s", exc)
+        return result
+
+    # ------------------------------------------------------------------
+    # 文字增强：B 站标题/简介/字幕 + ASR
+    # ------------------------------------------------------------------
+    def _transcript_dir(self) -> Path:
+        """字幕/转写缓存目录（data/plugin_data/<插件名>/transcripts）。"""
+        return self._link_cache_dir().parent / _TRANSCRIPT_CACHE_DIR
+
+    def _siliconflow_key(self) -> tuple[str, str]:
+        """从 AstrBot 已配置的硅基 provider 里找 ASR 用的 key（不新增配置）。"""
+        default_base = "https://api.siliconflow.cn/v1"
+        try:
+            cfg = self.context.get_config()
+        except Exception:  # noqa: BLE001
+            return "", default_base
+        providers = cfg.get("provider") or []
+        if not isinstance(providers, list):
+            return "", default_base
+        candidates: list[tuple[str, str]] = []
+        for item in providers:
+            if not isinstance(item, dict) or item.get("enable") is False:
+                continue
+            key = str(item.get("embedding_api_key") or "").strip()
+            if not key:
+                continue
+            base = str(
+                item.get("embedding_api_base") or item.get("api_base") or ""
+            ).strip()
+            candidates.append((key, base or default_base))
+        for key, base in candidates:
+            if "siliconflow" in base.lower():
+                return key, base
+        return candidates[0] if candidates else ("", default_base)
+
+    async def _stt_provider(self, event: AstrMessageEvent | None = None):
+        """取主人在 AstrBot 面板配置的内置 STT provider；没有就 None。"""
+        umo = getattr(event, "unified_msg_origin", None) or None
+        try:
+            return await self.context.get_using_stt_provider_async(umo)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("视频理解：读取内置 STT 失败：%s", exc)
+            return None
+
+    def _asr_chain(self, opts: dict) -> list[str]:
+        """ASR 通道顺序。auto 才自动回退，显式选择只走那一条。"""
+        provider = opts["asr_provider"]
+        if provider == "astrbot":
+            return ["astrbot"]
+        if provider == "bcut":
+            return ["bcut"]
+        if provider == "siliconflow":
+            return ["siliconflow"]
+        # auto：内置 STT 优先，未配置时先硅基（已实测稳定），最后必剪兜底。
+        return ["astrbot", "siliconflow", "bcut"]
+
+    async def _bili_subtitle(
+        self, path: str, site: SiteVideo, opts: dict
+    ) -> transcript_mod.SubtitleResult | None:
+        """取 B 站字幕，成功/失败都落缓存（失败不缓存）。"""
+        base = transcript_mod.cache_base_key(site, path)
+        cached = transcript_mod.load_cache(
+            self._transcript_dir(), "sub-" + base
+        )
+        if cached and cached.get("text"):
+            cues = [
+                transcript_mod.Cue(
+                    float(c.get("start") or 0),
+                    float(c.get("end") or 0),
+                    str(c.get("text") or ""),
+                )
+                for c in (cached.get("cues") or [])
+                if isinstance(c, dict)
+            ]
+            return transcript_mod.SubtitleResult(
+                text=str(cached["text"]),
+                lang=str(cached.get("lang") or ""),
+                cues=cues,
+                ai=bool(cached.get("ai")),
+            )
+        if not transcript_mod.http.parse_cookies(opts["bili_cookies"]).get("SESSDATA"):
+            logger.debug("视频理解：未配置 bili_cookies 的 SESSDATA，跳过 B 站字幕")
+            return None
+        try:
+            result = await transcript_mod.fetch_bili_subtitle(
+                site, opts["bili_cookies"]
+            )
+        except transcript_mod.TranscriptError as exc:
+            logger.info("视频理解：B 站字幕获取失败：%s", exc)
+            return None
+        except Exception as exc:  # noqa: BLE001
+            logger.info("视频理解：B 站字幕获取异常：%s", exc)
+            return None
+        if result is None:
+            return None
+        transcript_mod.save_cache(
+            self._transcript_dir(),
+            "sub-" + base,
+            {
+                "kind": "subtitle",
+                "lang": result.lang,
+                "ai": result.ai,
+                "text": result.text,
+                "cues": [
+                    {"start": c.start, "end": c.end, "text": c.text}
+                    for c in result.cues
+                ],
+            },
+        )
+        return result
+
+    async def _run_asr(
+        self, path: str, opts: dict, event: AstrMessageEvent | None = None
+    ) -> transcript_mod.ASRResult | None:
+        """抽音轨 -> 按 asr_provider 逐条尝试 -> 缓存结果。"""
+        ffmpeg = await self._ensure_ffmpeg()
+        if not ffmpeg:
+            logger.info("视频理解：没有 ffmpeg，跳过 ASR")
+            return None
+        minutes = max(1, int(opts["asr_max_minutes"]))
+        audio = await transcript_mod.extract_audio(
+            path,
+            ffmpeg=ffmpeg,
+            max_seconds=minutes * 60,
+            timeout=min(180.0, max(60.0, minutes * 6.0)),
+        )
+        if not audio:
+            logger.info("视频理解：没有抽到可用音轨，跳过 ASR")
+            return None
+        try:
+            for kind in self._asr_chain(opts):
+                try:
+                    if kind == "astrbot":
+                        provider = await self._stt_provider(event)
+                        if provider is None:
+                            raise transcript_mod.TranscriptError("内置 STT 未配置")
+                        text = await transcript_mod.transcribe_with_provider(
+                            provider, audio
+                        )
+                        result = transcript_mod.ASRResult(
+                            text=text,
+                            provider=transcript_mod.provider_id(provider),
+                        )
+                    elif kind == "bcut":
+                        result = await transcript_mod.transcribe_bcut(
+                            audio,
+                            timeout=min(240.0, max(90.0, minutes * 20.0)),
+                            poll=1.0,
+                        )
+                    else:
+                        key, base = self._siliconflow_key()
+                        if not key:
+                            raise transcript_mod.TranscriptError(
+                                "没有可用的硅基流动 key"
+                            )
+                        result = await transcript_mod.transcribe_siliconflow(
+                            audio, api_key=key, base_url=base
+                        )
+                except transcript_mod.TranscriptError as exc:
+                    logger.info("视频理解：ASR 通道 %s 不可用：%s", kind, exc)
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("视频理解：ASR 通道 %s 异常：%s", kind, exc)
+                    continue
+                if not (result.text or "").strip():
+                    logger.info("视频理解：ASR 通道 %s 返回空文本", kind)
+                    continue
+                base = transcript_mod.cache_base_key(
+                    self._link_sites.get(path), path
+                )
+                transcript_mod.save_cache(
+                    self._transcript_dir(),
+                    "asr-%s-%dm" % (base, minutes),
+                    {
+                        "kind": "asr",
+                        "provider": result.provider,
+                        "detail": result.detail,
+                        "text": result.text,
+                        "cues": [
+                            {"start": c.start, "end": c.end, "text": c.text}
+                            for c in result.cues
+                        ],
+                    },
+                )
+                return result
+        finally:
+            transcript_mod.cleanup_audio(audio)
+        return None
+
+    async def _text_block(self, path: str, opts: dict) -> str:
+        """组装注入用的文字块：B 站信息 / 字幕 / 转写，放在图片之前。"""
+        site = self._link_sites.get(path)
+        mode = opts["bili_text_mode"]
+        parts: list[str] = []
+        if site is not None and mode in ("meta", "meta_subtitle"):
+            info = transcript_mod.format_bili_info(site, opts["desc_max_chars"])
+            if info:
+                parts.append(info)
+        subtitle = None
+        if site is not None and mode == "meta_subtitle":
+            subtitle = await self._bili_subtitle(path, site, opts)
+            if subtitle is not None:
+                body = transcript_mod.format_cues(
+                    subtitle.cues, opts["transcript_max_chars"]
+                )
+                if body:
+                    parts.append("【字幕】\n" + body)
+                    logger.info(
+                        "视频理解：字幕 %d 字（%s%s）",
+                        len(subtitle.text),
+                        subtitle.lang or "未知",
+                        "·AI" if subtitle.ai else "",
+                    )
+            else:
+                logger.info("视频理解：这条视频没有可用字幕")
+        asr_mode = opts["asr_mode"]
+        if asr_mode != "off" and not (asr_mode == "missing_only" and subtitle):
+            base = transcript_mod.cache_base_key(site, path)
+            minutes = max(1, int(opts["asr_max_minutes"]))
+            cached = transcript_mod.load_cache(
+                self._transcript_dir(), "asr-%s-%dm" % (base, minutes)
+            )
+            asr: transcript_mod.ASRResult | None = None
+            if cached and cached.get("text"):
+                cues = [
+                    transcript_mod.Cue(
+                        float(c.get("start") or 0),
+                        float(c.get("end") or 0),
+                        str(c.get("text") or ""),
+                    )
+                    for c in (cached.get("cues") or [])
+                    if isinstance(c, dict)
+                ]
+                asr = transcript_mod.ASRResult(
+                    text=str(cached["text"]),
+                    provider=str(cached.get("provider") or "cache"),
+                    cues=cues,
+                    detail=str(cached.get("detail") or ""),
+                )
+            if asr is None:
+                # 文字增强在 _process_video 里跑，没有 event；STT 的 umo
+                # 传 None 也会返回面板里配置的全局 STT provider。
+                asr = await self._run_asr(path, opts, None)
+            if asr is not None:
+                body = (
+                    transcript_mod.format_cues(
+                        asr.cues, opts["transcript_max_chars"]
+                    )
+                    if asr.cues
+                    else transcript_mod.format_plain(
+                        asr.text, opts["transcript_max_chars"]
+                    )
+                )
+                if body:
+                    parts.append("【转写】\n" + body)
+                    logger.info(
+                        "视频理解：ASR 完成，provider=%s，%d 字（%s）",
+                        asr.provider,
+                        len(asr.text),
+                        asr.detail or "无时间轴",
+                    )
+        return "\n\n".join(parts)
 
     async def _process_path(self, path: str, kind: str, opts: dict) -> dict:
         """按 kind 分派处理，带信号量限流与异常兜底。"""
@@ -466,10 +773,17 @@ class VideoUnderstandingPlugin(star.Star):
                 logger.warning("媒体处理异常：%s", res)
                 continue
             pngs = list(res.get("pngs") or ([] if not res.get("png") else [res["png"]]))
-            base_note = res.get("note") or ""
-            desc = link_descs.get(path)
-            if desc:
-                base_note = desc + "\n" + base_note
+            # 顺序：链接说明 -> B 站信息/字幕/转写 -> 视频元信息。
+            # 文字在前、宫格图在后，模型先读「说了什么」再看画面。
+            base_note = "\n".join(
+                part
+                for part in (
+                    link_descs.get(path),
+                    res.get("text_note"),
+                    res.get("note"),
+                )
+                if part
+            )
             # 配了「视频理解模型」时，先让它看宫格图生成分析文字；成功就不塞图，
             # 主模型不需要支持视觉也能回答。失败则回退到底座原来的直接塞图。
             if kind == "video" and opts["video_provider_id"] and res.get("ok") and pngs:
@@ -690,6 +1004,7 @@ class VideoUnderstandingPlugin(star.Star):
             if key:
                 if len(self._link_cache) >= 64:
                     self._link_cache.clear()
+                    self._link_sites.clear()
                 self._link_cache[key] = value
             return value
 
@@ -708,8 +1023,10 @@ class VideoUnderstandingPlugin(star.Star):
                     quality=opts["link_quality"],
                     bili_cookies=opts["bili_cookies"],
                     douyin_cookies=opts["douyin_cookies"],
-                    # 要把视频转发回群里时才下音频；只抽帧看图不需要。
-                    with_audio=bool(opts["send_link_video"]),
+                    # 转发回群里、或开了 ASR 时才下音频：B 站无字幕视频
+                    # 要靠这条音轨做转写；纯看图不下载音频，省流量。
+                    with_audio=bool(opts["send_link_video"])
+                    or opts["asr_mode"] != "off",
                     ffmpeg=opts["ffmpeg_path"],
                 )
                 for url in urls
@@ -723,6 +1040,10 @@ class VideoUnderstandingPlugin(star.Star):
                 if res.path in descs:
                     continue
                 descs[res.path] = res.note
+                if res.site is not None:
+                    if len(self._link_sites) >= 128:
+                        self._link_sites.clear()
+                    self._link_sites[res.path] = res.site
                 paths.append(res.path)
                 logger.info("视频理解：链接已解析 %s -> %s", url, res.path)
             else:
@@ -771,11 +1092,14 @@ class VideoUnderstandingPlugin(star.Star):
             pngs = [res["png"]]
         if not pngs:
             return None
+        note = "\n\n".join(
+            part for part in (res.get("text_note"), res.get("note")) if part
+        )
         try:
             return await vision.analyze_video(
                 provider,
                 pngs,
-                note=res.get("note") or "",
+                note=note,
                 question=question or "",
                 timeout=120.0,
             )
@@ -850,7 +1174,9 @@ class VideoUnderstandingPlugin(star.Star):
         配了视频理解模型且分析成功时，只返回说明 + 分析文字，不返回图片，
         这样主模型不支持视觉也能用。
         """
-        note = res.get("note") or ""
+        note = "\n\n".join(
+            part for part in (res.get("text_note"), res.get("note")) if part
+        )
         pngs = list(res.get("pngs") or [])
         if not pngs and res.get("png"):
             pngs = [res["png"]]
@@ -897,11 +1223,15 @@ class VideoUnderstandingPlugin(star.Star):
                     quality=opts["link_quality"],
                     bili_cookies=opts["bili_cookies"],
                     douyin_cookies=opts["douyin_cookies"],
+                    with_audio=bool(opts["send_link_video"])
+                    or opts["asr_mode"] != "off",
                     ffmpeg=opts["ffmpeg_path"],
                 )
                 if not fetched.ok:
                     logger.warning("视频理解：链接下载失败 %s：%s", p, fetched.note)
                     return None
+                if fetched.site is not None:
+                    self._link_sites[fetched.path] = fetched.site
                 return fetched.path
             try:
                 from astrbot.core.utils.media_utils import MediaResolver
@@ -951,6 +1281,9 @@ class VideoUnderstandingPlugin(star.Star):
         opts = self._opts()
         exe = await self._ensure_ffmpeg()
         edge_limit = self._edge_limit(opts)
+        stt = await self._stt_provider(event)
+        stt_id = transcript_mod.provider_id(stt) if stt is not None else ""
+        sf_key, _sf_base = self._siliconflow_key()
         if opts["video_provider_id"]:
             provider = self._video_provider(opts)
             model_line = "视频理解模型：%s%s" % (
@@ -1013,6 +1346,25 @@ class VideoUnderstandingPlugin(star.Star):
             + ("开" if self._session_link_enabled(event) else "关（发 /开启解析 恢复）"),
             "解析后发视频："
             + ("开（解析成功会发一条视频到本会话）" if opts["send_link_video"] else "关（只给模型看）"),
+            "B 站文字：%s；ASR：%s"
+            % (
+                {
+                    "off": "关",
+                    "meta": "标题/UP/时长/简介",
+                    "meta_subtitle": "标题/UP/时长/简介 + 字幕",
+                }.get(opts["bili_text_mode"], opts["bili_text_mode"]),
+                {
+                    "off": "关",
+                    "missing_only": "只补没有字幕的视频",
+                    "always": "总是转写",
+                }.get(opts["asr_mode"], opts["asr_mode"]),
+            ),
+            "ASR 通道：%s（上限 %d 分钟）"
+            % (opts["asr_provider"], opts["asr_max_minutes"]),
+            "内置 STT：%s" % (stt_id or "未配置"),
+            "硅基流动回退：%s" % ("已找到 key" if sf_key else "未配置"),
+            "文字上限：字幕/转写 %d 字，简介 %d 字；缓存 7 天"
+            % (opts["transcript_max_chars"], opts["desc_max_chars"]),
             "最多发 %d 张宫格图，每张最长边 %s"
             % (
                 opts["max_images"],

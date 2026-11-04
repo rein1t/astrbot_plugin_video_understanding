@@ -408,6 +408,117 @@
       }
     }
   },
+  "text": {
+    "type": "object",
+    "description": "文字增强（B 站信息 / 字幕 / ASR）",
+    "hint": "给模型补一段「视频里说了什么」：B 站标题/UP/简介、CC 或 AI 字幕，没有字幕时抽音轨转写。文字排在宫格图之前注入，失败只记日志，不影响看图。",
+    "items": {
+      "bili_text_mode": {
+        "description": "B 站文字",
+        "type": "string",
+        "options": [
+          "off",
+          "meta",
+          "meta_subtitle"
+        ],
+        "labels": [
+          "关（不取 B 站文字）",
+          "只取标题/UP/时长/简介",
+          "标题/简介 + 字幕（推荐）"
+        ],
+        "default": "meta_subtitle",
+        "hint": "只对 B 站链接生效。字幕需要 bili_cookies 里带 SESSDATA，匿名拿不到；没有字幕时按 ASR 设置继续尝试转写。"
+      },
+      "asr_mode": {
+        "description": "音频转写（ASR）",
+        "type": "string",
+        "options": [
+          "off",
+          "missing_only",
+          "always"
+        ],
+        "labels": [
+          "关（不转写）",
+          "只补没有字幕的视频（推荐）",
+          "总是转写（字幕和语音都看）"
+        ],
+        "default": "missing_only",
+        "hint": "转写会先用 ffmpeg 抽一条 16 kHz 单声道音轨，再交给 ASR。本地视频没有字幕，missing_only 下也会转写。"
+      },
+      "asr_provider": {
+        "description": "ASR 通道",
+        "type": "string",
+        "options": [
+          "auto",
+          "astrbot",
+          "bcut",
+          "siliconflow"
+        ],
+        "labels": [
+          "自动（内置 STT → 硅基 → 必剪）",
+          "只用 AstrBot 内置 STT",
+          "只用必剪 BCut（免 key）",
+          "只用硅基流动"
+        ],
+        "default": "auto",
+        "hint": "auto 会按「内置 STT → 硅基流动（复用已配置的 embedding key）→ 必剪 BCut（免 key）」逐条回退；显式选择则只用那一条，失败就跳过转写。内置 STT 由主人在 AstrBot 面板配置，插件不保存 key。"
+      },
+      "asr_max_minutes": {
+        "description": "ASR 最长音频（分钟）",
+        "type": "string",
+        "options": [
+          "3",
+          "5",
+          "10",
+          "20",
+          "30"
+        ],
+        "labels": [
+          "3 分钟",
+          "5 分钟",
+          "10 分钟（推荐）",
+          "20 分钟",
+          "30 分钟"
+        ],
+        "default": "10",
+        "hint": "只转写视频的前 N 分钟，避免长视频把内存和接口额度吃满。默认 10 分钟。"
+      },
+      "transcript_max_chars": {
+        "description": "字幕/转写最多多少字",
+        "type": "string",
+        "options": [
+          "1000",
+          "2000",
+          "4000",
+          "8000"
+        ],
+        "labels": [
+          "1000 字",
+          "2000 字（推荐）",
+          "4000 字",
+          "8000 字"
+        ],
+        "default": "2000",
+        "hint": "注入给模型的字幕或转写正文上限，超出截断并注明。越大越完整，但更占上下文。"
+      },
+      "desc_max_chars": {
+        "description": "B 站简介最多多少字",
+        "type": "string",
+        "options": [
+          "200",
+          "400",
+          "800"
+        ],
+        "labels": [
+          "200 字",
+          "400 字（推荐）",
+          "800 字"
+        ],
+        "default": "400",
+        "hint": "B 站视频简介经常带推广和无关信息，默认只取前 400 字。"
+      }
+    }
+  },
   "advanced": {
     "type": "object",
     "description": "高级",

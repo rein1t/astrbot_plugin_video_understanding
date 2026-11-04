@@ -59,6 +59,8 @@ class LinkVideo:
     path: str | None
     note: str
     ok: bool
+    # 成功时带上站点的结构化信息（B 站有 bvid/cid/desc），供字幕/ASR 使用。
+    site: SiteVideo | None = None
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -121,4 +123,4 @@ async def fetch_video(
         return LinkVideo(None, str(exc), False)
     except Exception as exc:  # noqa: BLE001
         return LinkVideo(None, "链接解析失败：%s" % exc, False)
-    return LinkVideo(site.path, describe(site), True)
+    return LinkVideo(site.path, describe(site), True, site)

@@ -58,6 +58,8 @@ AstrBot 原生对视频只把一段文字 `[Video Attachment: name x.mp4, path .
   发到当前会话；配置 `send_link_video` 可关；
 - **会话级开关**：`/关闭解析` 关掉当前群的链接解析，`/开启解析` 恢复（管理员可用，
   状态落在 `data/plugin_data/…/sessions.json`，重启不丢）；
+- **文字增强**：B 站标题/UP/简介/字幕，或按需跑 ASR，把「视频里说了什么」放在宫格图
+  之前交给模型（见下文第 7 节）；
 - **自检**：`/vustatus`（别名 `媒体状态`）。
 
 ### 4. 配置是下拉菜单 + 滑条
@@ -108,11 +110,60 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 > B 站匿名一般最高只能拿到 480P（视频理解只抽帧看图，480P 够用）；填了
 > `bili_cookies` 才会拿 720P/1080P。抖音会自动领匿名 `ttwid`，通常无需 cookie。
 
-### 7. 会话指令
+### 7. 文字增强：B 站信息 / 字幕 / ASR
+
+除了画面，模型还能拿到一段「视频里说了什么」的文字。它排在宫格图之前，
+不替代画面；任何一步失败都只记日志，不影响抽帧和正常回答。
+
+**B 站标题 / UP / 时长 / 简介**
+
+配置 `bili_text_mode` 控制：
+
+- `off`：不取 B 站文字；
+- `meta`：只取标题、UP 主、时长、分 P、简介；
+- `meta_subtitle`（默认）：在上面的基础上再尝试取字幕。
+
+简介按 `desc_max_chars` 截断。B 站字幕**必须**在 `bili_cookies` 里配 `SESSDATA`；
+匿名请求接口虽然返回成功，但字幕轨永远是空的。有字幕时优先中文轨
+（`zh-Hans` → `zh-CN`/`zh` → `ai-zh` → 其他中文 → 其他 AI 轨），AI 字幕也可以。
+取不到字幕不报错，继续走 ASR。
+
+**ASR（音频转写）**
+
+配置 `asr_mode`：
+
+- `off`：完全不抽音轨，不调用任何 ASR；
+- `missing_only`（默认）：这条视频没有字幕时才转写；
+- `always`：不管有没有字幕都转写。
+
+`asr_provider` 决定走谁：
+
+- `auto`（默认）：先试 AstrBot 面板里配置的内置 STT，未配置/失败再试硅基流动，
+  最后必剪（BCut）兜底；
+- `astrbot`：只走内置 STT（主人在 AstrBot 面板配好即可，插件不持 key）；
+- `siliconflow`：只走硅基流动，复用 AstrBot 里已配置的 embedding key；
+- `bcut`：只走 B 站必剪，免 key。
+
+`asr_max_minutes` 限制只转写前 N 分钟（默认 10）。ffmpeg 抽出单声道 16 kHz wav 后
+交给对应通道；内置 STT 用 `get_using_stt_provider_async()` + `get_text(path)`，
+硅基流动走 `/v1/audio/transcriptions`（默认 `FunAudioLLM/SenseVoiceSmall`），
+必剪走匿名五步上传协议。转写成功、`/vustatus` 会显示通道与 provider id。
+
+字幕和转写结果缓存在
+`data/plugin_data/astrbot_plugin_video_understanding/transcripts/`，按
+`bvid+分P` 或本地文件 `路径+大小+mtime` 区分，7 天清理。注入格式：
+
+```text
+【B站视频信息】标题：… / UP主：… / 时长：… / 分P：… / 简介：…
+【字幕】[00:00] …（或【转写】）
+（宫格图）
+```
+
+### 8. 会话指令
 
 | 指令 | 作用 |
 | --- | --- |
-| `/vustatus`（别名 `媒体状态`） | 自检：ffmpeg、精度档位、链接解析、本会话开关、发视频开关 |
+| `/vustatus`（别名 `媒体状态`） | 自检：ffmpeg、精度档位、链接解析、本会话开关、发视频开关、B 站文字/ASR 通道与内置 STT |
 | `/关闭解析` | 关闭**当前会话**的 B 站/抖音链接解析（管理员指令） |
 | `/开启解析` | 恢复当前会话的链接解析（管理员指令） |
 
@@ -144,11 +195,12 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 
 ## 配置
 
-在 AstrBot WebUI 的插件配置页里改。配置分成 5 组（面板上带边框的五块），枚举是
+在 AstrBot WebUI 的插件配置页里改。配置分成 6 组（面板上带边框的六块），枚举是
 下拉，纯数值项是滑条。**`0` 表示跟随档位**（宫格/边长三项例外：`0` 分别表示不拆图 /
 自动列数 / 不限制边长）；`-1` 只用于宫格/边长这三项，表示跟随档位。
 
-分组在配置文件里是嵌套 dict（`basic` / `links` / `video` / `layout` / `advanced`）；
+分组在配置文件里是嵌套 dict（`basic` / `links` / `video` / `layout` / `text` /
+`advanced`）；
 插件读取时会自动摊平成一层，旧版平铺配置也兼容。
 
 ### 基础开关（basic）
@@ -168,7 +220,7 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 | `link_quality` | `"480p"` | 期望清晰度；B 站匿名一般最高 480P |
 | `link_max_mb` | `80` | 单条链接视频大小上限（MB），滑条 10–500，步长 10 |
 | `link_max_minutes` | `"10"` | 单条链接视频时长上限（分钟），下拉 1/3/5/10/20/30 |
-| `bili_cookies` | `""` | B 站 cookie（`SESSDATA=…`），留空匿名 480P |
+| `bili_cookies` | `""` | B 站 cookie（`SESSDATA=…`），留空匿名 480P、也取不到字幕 |
 | `douyin_cookies` | `""` | 抖音 cookie，一般留空（插件会自动领 ttwid） |
 
 ### 视频抽帧（video）
@@ -196,6 +248,20 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 | `image_max_edge` | `-1` | -1=跟随档位；0=不限制；960/1280/1600/1920/2048 |
 | `raise_image_compress_limit` | `true` | 加载时把 AstrBot 图片压缩上限抬到 2048 |
 | `show_labels` | `true` | 宫格上标 `t=1.5s` 时间戳 |
+
+### 文字增强（text）
+
+| 配置项 | 默认 | 可选值 / 说明 |
+| --- | --- | --- |
+| `bili_text_mode` | `meta_subtitle` | `off` / `meta` / `meta_subtitle`；后两者注入 B 站标题/UP/时长/简介，`meta_subtitle` 再取字幕 |
+| `asr_mode` | `missing_only` | `off` / `missing_only` / `always`；`missing_only` 只在没有字幕时转写 |
+| `asr_provider` | `auto` | `auto` / `astrbot` / `bcut` / `siliconflow`；`auto` = 内置 STT → 硅基流动 → 必剪 |
+| `asr_max_minutes` | `"10"` | 3 / 5 / 10 / 20 / 30 分钟；只转写前 N 分钟 |
+| `transcript_max_chars` | `"2000"` | 1000 / 2000 / 4000 / 8000 字；字幕和转写共用预算 |
+| `desc_max_chars` | `"400"` | 200 / 400 / 800 字；B 站简介截断长度 |
+
+字幕需要 `bili_cookies` 里有 `SESSDATA`；ASR 的 `auto` 顺序是内置 STT → 硅基流动 →
+必剪。缓存目录 `transcripts/`，按 `bvid+分P` 或文件 `路径+大小+mtime` 区分，7 天清理。
 
 ### 高级（advanced）
 
@@ -263,7 +329,7 @@ python -m unittest discover -s tests -p "test*.py"
 
 `make_bench.py` 生成 15s 五段硬切、20s 静止屏幕、20s 一镜到底、60s 硬切循环四段；
 `bench_local.py` 对前三段跑 low / medium / high 三档，再单独测 60s 视频的三档。
-回归共 **102 项**，约 2.9s（2026-11-04：`Ran 102 tests in 2.932s / OK`）。
+回归共 **119 项**，约 1.1s（2026-11-05：`Ran 119 tests in 1.058s / OK`）。
 
 本机（Windows 10，Python 3.10.9，ffmpeg 2023-03-02 build）2026-11-04 三次复跑，
 表中为中位数：
@@ -355,7 +421,8 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
 - 60s 视频 low 档本机约 2.1s；服务器 1080p / 20s 素材约 2.9s（详见「服务器实测」）。
 - 打分用 numpy 时 480 帧约 0.004s，纯 Python 回退约 0.34s；没有 numpy 也能跑，只是慢一点。
 - 渐变、闪白、台标闪烁可能被判成切点；`cut_abs` 调高可减少误判。
-- 本轮只做画面，不做音频 / ASR。
+- ASR 会额外花时间：默认只转写前 10 分钟，`asr_mode=off` 可完全关掉；内置 STT/接口
+  失败只记日志，不影响画面理解。
 - 插件通过子进程调用 ffmpeg；如果你的部署环境对子进程有限制，请先确认。
 
 ## 来源与许可
@@ -415,6 +482,7 @@ astrbot_plugin_video_understanding/
 │   ├── douyin.py           抖音：ttwid、分享页解析、无水印地址、下载
 │   ├── http.py             共享 httpx 客户端、JSON、流式下载与大小限制
 │   ├── site_types.py       SiteVideo 数据类
+│   ├── transcript.py       B 站字幕、音频抽取、内置 STT/硅基流动/必剪 ASR、文字缓存
 │   ├── sessions.py         会话级开关的落盘读写（sessions.json）
 │   ├── config_view.py      分组配置的扁平化视图（兼容旧平铺配置）
 │   └── ffmpeg_path.py      ffmpeg 探测 + 调用 + 元信息解析
@@ -429,6 +497,7 @@ astrbot_plugin_video_understanding/
 │   ├── test_douyin.py      抖音解析单测（固定样本 + MockTransport）
 │   ├── fixtures/           bili_view / bili_playurl / spi / douyin_router 样本
 │   ├── test_sessions.py    会话开关落盘单测
+│   ├── test_transcript.py  时间轴/缓存/B 站选轨/字幕解析单测
 │   ├── test_config.py      配置表分组/下拉/滑条/默认值校验
 │   ├── test_config_view.py 分组配置扁平化单测
 │   └── _stub.py            脱离 AstrBot 的 import 桩
