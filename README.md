@@ -126,7 +126,8 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 简介按 `desc_max_chars` 截断。B 站字幕**必须**在 `bili_cookies` 里配 `SESSDATA`；
 匿名请求接口虽然返回成功，但字幕轨永远是空的。有字幕时优先中文轨
 （`zh-Hans` → `zh-CN`/`zh` → `ai-zh` → 其他中文 → 其他 AI 轨），AI 字幕也可以。
-取不到字幕不报错，继续走 ASR。
+取不到字幕不报错，继续走 ASR。B 站 `player/v2` 偶发返回空字幕轨（实测约
+1/3），插件会自动重试最多 3 次，仍为空才放弃。
 
 **ASR（音频转写）**
 
@@ -329,7 +330,7 @@ python -m unittest discover -s tests -p "test*.py"
 
 `make_bench.py` 生成 15s 五段硬切、20s 静止屏幕、20s 一镜到底、60s 硬切循环四段；
 `bench_local.py` 对前三段跑 low / medium / high 三档，再单独测 60s 视频的三档。
-回归共 **119 项**，约 1.1s（2026-11-05：`Ran 119 tests in 1.058s / OK`）。
+回归共 **120 项**，约 1.1s（2026-11-05：`Ran 120 tests in 1.049s / OK`）。
 
 本机（Windows 10，Python 3.10.9，ffmpeg 2023-03-02 build）2026-11-04 三次复跑，
 表中为中位数：

@@ -332,22 +332,31 @@ async def fetch_bili_subtitle(
             await bili._ensure_buvid(cli)  # noqa: SLF001 - 同包内部复用
         except Exception:  # noqa: BLE001
             pass
-        try:
-            info = await http.get_json(
-                cli, _PLAYER_V2, params=params, headers={"Referer": _REFERER}
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise TranscriptError("字幕接口请求失败：%s" % exc) from exc
-        if info.get("code") != 0:
-            raise TranscriptError(
-                "字幕接口返回 %s：%s"
-                % (info.get("code"), info.get("message") or "")
-            )
-        subtitle = (info.get("data") or {}).get("subtitle") or {}
-        tracks = [
-            t for t in (subtitle.get("subtitles") or [])
-            if isinstance(t, dict) and _track_url(t)
-        ]
+        # 实测（2026-11-05）：同一个视频、同一份 cookie，player/v2 会间歇性
+        # 返回空 subtitles（约 1/3 概率），重试一两次就能拿到。这里最多试 3 次。
+        tracks: list[dict] = []
+        info: dict = {}
+        for attempt in range(3):
+            try:
+                info = await http.get_json(
+                    cli, _PLAYER_V2, params=params, headers={"Referer": _REFERER}
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise TranscriptError("字幕接口请求失败：%s" % exc) from exc
+            if info.get("code") != 0:
+                raise TranscriptError(
+                    "字幕接口返回 %s：%s"
+                    % (info.get("code"), info.get("message") or "")
+                )
+            subtitle = (info.get("data") or {}).get("subtitle") or {}
+            tracks = [
+                t for t in (subtitle.get("subtitles") or [])
+                if isinstance(t, dict) and _track_url(t)
+            ]
+            if tracks:
+                break
+            if attempt < 2:
+                await asyncio.sleep(0.4 * (attempt + 1))
         if not tracks:
             return None
         track = min(tracks, key=_track_rank)

@@ -217,23 +217,75 @@ class SubtitleTest(unittest.TestCase):
         self.assertEqual("BV1", player_params.get("bvid"))
         self.assertIn("zh.json", calls[-1][0])
 
-    def test_no_tracks_returns_none(self) -> None:
+    def test_no_tracks_retries_then_returns_none(self) -> None:
         site = SiteVideo("a.mp4", "t", "u", 1, "哔哩哔哩", 1, bvid="BV1", cid=2)
+        calls = []
 
         async def fake_get_json(cli, url, **kwargs):
+            calls.append(url)
             return {"code": 0, "data": {"subtitle": {"subtitles": []}}}
 
         async def noop(_cli):
             return None
 
+        async def no_sleep(_seconds):
+            return None
+
         with mock.patch.object(transcript.http, "client", return_value=_FakeClient()), \
                 mock.patch.object(transcript.bili, "_ensure_buvid", new=noop), \
+                mock.patch.object(transcript.asyncio, "sleep", new=no_sleep), \
                 mock.patch.object(transcript.http, "get_json", new=fake_get_json):
             self.assertIsNone(
                 asyncio.run(
                     transcript.fetch_bili_subtitle(site, "SESSDATA=abc")
                 )
             )
+        self.assertEqual(3, len(calls))
+
+    def test_retries_when_first_player_response_has_no_tracks(self) -> None:
+        site = SiteVideo(
+            "a.mp4", "t", "u", 1, "哔哩哔哩", 1,
+            bvid="BV1", aid="123", cid=2,
+        )
+        player_empty = {"code": 0, "data": {"subtitle": {"subtitles": []}}}
+        player_ok = {
+            "code": 0,
+            "data": {
+                "subtitle": {
+                    "subtitles": [
+                        {
+                            "lan": "ai-zh",
+                            "ai_type": 0,
+                            "subtitle_url": "//aisubtitle/zh.json",
+                        }
+                    ]
+                }
+            },
+        }
+        calls = []
+
+        async def fake_get_json(cli, url, **kwargs):
+            if "player" not in url:
+                return {"body": [{"from": 0.0, "to": 1.0, "content": "重试成功"}]}
+            calls.append(url)
+            return player_empty if len(calls) == 1 else player_ok
+
+        async def noop(_cli):
+            return None
+
+        async def no_sleep(_seconds):
+            return None
+
+        with mock.patch.object(transcript.http, "client", return_value=_FakeClient()), \
+                mock.patch.object(transcript.bili, "_ensure_buvid", new=noop), \
+                mock.patch.object(transcript.asyncio, "sleep", new=no_sleep), \
+                mock.patch.object(transcript.http, "get_json", new=fake_get_json):
+            result = asyncio.run(
+                transcript.fetch_bili_subtitle(site, "SESSDATA=abc")
+            )
+        self.assertIsNotNone(result)
+        self.assertEqual("重试成功", result.text)
+        self.assertEqual(2, len(calls))
 
 
 class SegmentTest(unittest.TestCase):
