@@ -224,6 +224,9 @@ async def resolve(
         if info.get("code") != 0:
             raise _api_error(info, "视频信息")
         data = info.get("data") or {}
+        # 链接里通常只有 BV 号，aid 要从 view 接口补：字幕接口带上 aid 更稳。
+        bvid = bvid or str(data.get("bvid") or "")
+        aid = str(aid or data.get("aid") or "")
         pages = data.get("pages") or []
         if not pages:
             raise http.LinkError("这个视频没有可读的分 P 信息")
@@ -239,7 +242,7 @@ async def resolve(
                                  % (duration, max_seconds))
 
         title = (data.get("title") or "").strip() or (
-            "BV%s" % bvid if bvid else "av%s" % aid
+            bvid if bvid else "av%s" % aid
         )
         author = ((data.get("owner") or {}).get("name") or "").strip()
         desc = (data.get("desc") or "").strip()

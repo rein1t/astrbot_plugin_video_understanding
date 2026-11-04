@@ -147,6 +147,11 @@ class ResolveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("全世界都在养鱼，只有我在思考鱼怎么炒才好", site.title)
         self.assertEqual(12.0, site.duration)
         self.assertEqual(1, site.page)
+        # 链接只有 BV 号时，aid/bvid/cid 也要从 view 接口补齐，字幕接口要用。
+        self.assertEqual("BV1Rp4c68EBj", site.bvid)
+        self.assertEqual("117544664962741", site.aid)
+        self.assertEqual(43253829559, site.cid)
+        self.assertEqual(1, site.pages)
         self.assertTrue(site.path.endswith("bili-BV1Rp4c68EBj-p1-480p.mp4"))
         self.assertEqual(2048, Path(site.path).stat().st_size)
         self.assertTrue(any("v480_7.m4s" in c for c in self.calls))
