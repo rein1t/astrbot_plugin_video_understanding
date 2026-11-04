@@ -129,6 +129,8 @@ class FetchVideoTest(unittest.IsolatedAsyncioTestCase):
                 max_minutes=3,
                 quality="720p",
                 bili_cookies="SESSDATA=abc",
+                with_audio=True,
+                ffmpeg="C:/ffmpeg.exe",
             )
         self.assertTrue(res.ok)
         self.assertEqual(self.path, res.path)
@@ -138,6 +140,8 @@ class FetchVideoTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(180.0, seen["max_seconds"])
         self.assertEqual("720p", seen["quality"])
         self.assertEqual("SESSDATA=abc", seen["bili_cookies"])
+        self.assertIs(True, seen["with_audio"])
+        self.assertEqual("C:/ffmpeg.exe", seen["ffmpeg"])
 
     async def test_link_error_is_reported(self) -> None:
         async def fake(url, **kwargs):

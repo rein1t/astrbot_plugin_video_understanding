@@ -729,6 +729,9 @@ class VideoUnderstandingPlugin(star.Star):
                     quality=opts["link_quality"],
                     bili_cookies=opts["bili_cookies"],
                     douyin_cookies=opts["douyin_cookies"],
+                    # 要把视频转发回群里时才下音频；只抽帧看图不需要。
+                    with_audio=bool(opts["send_link_video"]),
+                    ffmpeg=opts["ffmpeg_path"],
                 )
                 for url in urls
             ]
@@ -942,6 +945,7 @@ class VideoUnderstandingPlugin(star.Star):
                     quality=opts["link_quality"],
                     bili_cookies=opts["bili_cookies"],
                     douyin_cookies=opts["douyin_cookies"],
+                    ffmpeg=opts["ffmpeg_path"],
                 )
                 if not fetched.ok:
                     logger.warning("视频理解：链接下载失败 %s：%s", p, fetched.note)

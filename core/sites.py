@@ -39,6 +39,8 @@ async def resolve(
     bili_cookies: str = "",
     douyin_cookies: str = "",
     timeout: float = 20.0,
+    with_audio: bool = False,
+    ffmpeg: str = "",
 ) -> SiteVideo:
     kind = site_of(url)
     if kind == "bili":
@@ -50,6 +52,8 @@ async def resolve(
             quality=quality,
             cookies_text=bili_cookies,
             timeout=timeout,
+            with_audio=with_audio,
+            ffmpeg=ffmpeg,
         )
     if kind == "douyin":
         return await douyin.resolve(

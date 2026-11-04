@@ -15,6 +15,10 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tests._stub import install  # noqa: E402
+
+install()
+
 from core import bili, http  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -170,6 +174,49 @@ class ResolveTest(unittest.IsolatedAsyncioTestCase):
             any("cdn.example.com" in c for c in self.calls[before:]),
             "第二次不应再下载视频流",
         )
+
+    async def test_with_audio_downloads_audio_and_merges(self) -> None:
+        async def fake_merge(ffmpeg, video, audio, dest, timeout):
+            self.assertEqual("ffmpeg", ffmpeg)
+            self.assertTrue(Path(video).is_file())
+            self.assertTrue(Path(audio).is_file())
+            Path(dest).write_bytes(b"merged")
+            return True
+
+        with self._patch_client(self._transport()), mock.patch.object(
+            bili, "resolve_ffmpeg", return_value="ffmpeg"
+        ), mock.patch.object(bili, "_merge_av", new=fake_merge):
+            site = await bili.resolve(
+                "https://www.bilibili.com/video/BV1Rp4c68EBj",
+                cache_dir=self.cache,
+                max_bytes=10 * 1024 * 1024,
+                max_seconds=600,
+                with_audio=True,
+            )
+        self.assertTrue(site.path.endswith("-av.mp4"))
+        self.assertEqual(b"merged", Path(site.path).read_bytes())
+        self.assertTrue(any("v480_7.m4s" in c for c in self.calls))
+        self.assertTrue(any("a30280.m4s" in c for c in self.calls))
+        # 临时 .m4s 不能留在缓存目录里
+        self.assertEqual([], list(self.cache.glob("*.m4s")))
+
+    async def test_audio_merge_failure_falls_back_to_silent(self) -> None:
+        async def fake_merge(*args, **kwargs):
+            return False
+
+        with self._patch_client(self._transport()), mock.patch.object(
+            bili, "resolve_ffmpeg", return_value="ffmpeg"
+        ), mock.patch.object(bili, "_merge_av", new=fake_merge):
+            site = await bili.resolve(
+                "https://www.bilibili.com/video/BV1Rp4c68EBj",
+                cache_dir=self.cache,
+                max_bytes=10 * 1024 * 1024,
+                max_seconds=600,
+                with_audio=True,
+            )
+        self.assertTrue(site.path.endswith("-av.mp4"))
+        self.assertEqual(2048, Path(site.path).stat().st_size)
+        self.assertEqual([], list(self.cache.glob("*.m4s")))
 
     async def test_bad_link_reports_link_error(self) -> None:
         with self._patch_client(self._transport()):

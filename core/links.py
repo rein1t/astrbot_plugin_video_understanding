@@ -94,6 +94,8 @@ async def fetch_video(
     quality: str = "480p",
     bili_cookies: str = "",
     douyin_cookies: str = "",
+    with_audio: bool = False,
+    ffmpeg: str = "",
 ) -> LinkVideo:
     """解析一个链接并下载成 mp4；失败返回 ok=False + 一句人话。"""
     budget = max(0.2, float(timeout or 90))
@@ -107,6 +109,8 @@ async def fetch_video(
                 quality=quality,
                 bili_cookies=bili_cookies,
                 douyin_cookies=douyin_cookies,
+                with_audio=with_audio,
+                ffmpeg=ffmpeg,
                 timeout=min(30.0, budget),
             ),
             timeout=budget,

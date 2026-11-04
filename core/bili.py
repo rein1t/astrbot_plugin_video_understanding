@@ -7,19 +7,27 @@
 2. 先领一个 buvid3/buvid4 游客 cookie（不带它调 API 会 412）；
 3. `x/web-interface/view` 取标题 / UP / 时长 / 分 P 的 cid；
 4. `x/player/playurl`（fnval=16，DASH）取视频流；匿名一般最高 480P；
-5. 流式下载视频流（音频不需要，帧提取只读画面）到插件缓存目录。
+5. 流式下载视频流到插件缓存目录。只抽帧看图时不需要音频；要让 Bot
+   把视频转发回群里时（with_audio=True），再下一条音频流并用 ffmpeg
+   无损合并成带声音的 mp4，合并失败就退回无声视频。
 
 接口字段参考自 MIT 许可的 astrbot_plugin_parser（Zhalslar），代码为独立实现。
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import os
 import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import http
+from .ffmpeg_path import resolve_ffmpeg
 from .site_types import SiteVideo
+
+logger = logging.getLogger(__name__)
 
 _HOME = "https://www.bilibili.com/"
 _FINGER = "https://api.bilibili.com/x/frontend/finger/spi"
@@ -102,6 +110,92 @@ async def _expand(cli, url: str) -> str:
         raise http.LinkError("展开 B 站短链失败：%s" % exc) from exc
 
 
+def _pick_audio(streams: list[dict]) -> dict | None:
+    """从 dash.audio 里挑码率最高的一条（B 站音视频是分开的两条流）。"""
+    usable = [s for s in streams if s.get("baseUrl") or s.get("base_url")]
+    if not usable:
+        return None
+    return max(usable, key=lambda s: int(s.get("bandwidth") or 0))
+
+
+async def _download_stream(
+    cli, stream: dict, dest: Path, *, headers: dict, max_bytes: int
+) -> None:
+    """下载单条 DASH 流（先主地址，再逐个备用地址）。"""
+    urls = [stream.get("baseUrl") or stream.get("base_url") or ""]
+    urls += list(stream.get("backupUrl") or stream.get("backup_url") or [])
+    last_error: Exception | None = None
+    for media_url in [u for u in urls if u]:
+        try:
+            await http.download(cli, media_url, dest, max_bytes=max_bytes, headers=headers)
+            return
+        except http.TooLarge:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+    raise http.LinkError("下载 B 站媒体流失败：%s" % last_error)
+
+
+async def _merge_av(ffmpeg: str, video: Path, audio: Path, dest: Path,
+                    timeout: float) -> bool:
+    """ffmpeg -c copy 把视频流和音频流合成一个 mp4；失败返回 False。"""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-y", "-loglevel", "error",
+            "-i", str(video), "-i", str(audio),
+            "-c", "copy", "-movflags", "+faststart", str(dest),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except (OSError, ValueError) as exc:
+        logger.warning("B 站音视频合并启动失败：%s", exc)
+        return False
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=max(30.0, timeout * 2))
+    except asyncio.TimeoutError:
+        proc.kill()
+        try:
+            await proc.wait()
+        except Exception:  # noqa: BLE001
+            pass
+        logger.warning("B 站音视频合并超时")
+        return False
+    if proc.returncode != 0:
+        logger.warning("B 站音视频合并失败（ffmpeg %s）：%s", proc.returncode,
+                       (err or b"")[-300:].decode("utf-8", "replace"))
+        return False
+    return dest.is_file() and dest.stat().st_size > 0
+
+
+async def _download_av(
+    cli, dash: dict, video: dict, dest: Path, cache_dir: Path, stem: str, *,
+    headers: dict, max_bytes: int, timeout: float, ffmpeg: str,
+) -> None:
+    """下视频流 + 音频流并合并；音频失败时退化为无声视频，不让整条链接失败。"""
+    vtmp = cache_dir / (stem + ".v.m4s")
+    atmp = cache_dir / (stem + ".a.m4s")
+    try:
+        await _download_stream(cli, video, vtmp, headers=headers, max_bytes=max_bytes)
+        audio = _pick_audio(dash.get("audio") or [])
+        exe = resolve_ffmpeg(ffmpeg)
+        if audio and exe:
+            try:
+                await _download_stream(cli, audio, atmp, headers=headers,
+                                       max_bytes=max_bytes)
+                if await _merge_av(exe, vtmp, atmp, dest, timeout):
+                    return
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("B 站音频下载/合并失败，改用无声视频：%s", exc)
+        os.replace(vtmp, dest)
+    finally:
+        for tmp in (vtmp, atmp):
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+
+
 async def resolve(
     url: str,
     *,
@@ -111,6 +205,8 @@ async def resolve(
     quality: str = "480p",
     cookies_text: str = "",
     timeout: float = 20.0,
+    with_audio: bool = False,
+    ffmpeg: str = "",
 ) -> SiteVideo:
     cookies = _cookies_dict(cookies_text)
     async with http.client(headers={"User-Agent": http.DESKTOP_UA,
@@ -175,24 +271,20 @@ async def resolve(
 
         stream = _pick_stream(streams, target_height)
         height = int(stream.get("height") or 0)
-        dest = cache_dir / ("bili-%s-p%d-%dp.mp4"
-                            % (bvid or ("av%s" % aid), page_no, height))
+        stem = "bili-%s-p%d-%dp" % (bvid or ("av%s" % aid), page_no, height)
+        # 带音频的成品加 -av 后缀，和「只抽帧」的无声缓存分开，互不覆盖。
+        dest = cache_dir / (stem + ("-av.mp4" if with_audio else ".mp4"))
         if dest.is_file() and dest.stat().st_size > 0:
             return SiteVideo(str(dest), title, author, duration, "哔哩哔哩", page_no)
 
-        urls = [stream.get("baseUrl") or stream.get("base_url") or ""]
-        urls += list(stream.get("backupUrl") or stream.get("backup_url") or [])
-        last_error: Exception | None = None
-        for media_url in [u for u in urls if u]:
-            try:
-                await http.download(cli, media_url, dest,
-                                    max_bytes=max_bytes, headers={"Referer": ref})
-                last_error = None
-                break
-            except http.TooLarge:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-        if last_error is not None:
-            raise http.LinkError("下载 B 站视频流失败：%s" % last_error)
+        headers = {"Referer": ref}
+        if with_audio:
+            await _download_av(
+                cli, dash, stream, dest, cache_dir, stem,
+                headers=headers, max_bytes=max_bytes, timeout=timeout,
+                ffmpeg=ffmpeg,
+            )
+        else:
+            await _download_stream(cli, stream, dest, headers=headers,
+                                   max_bytes=max_bytes)
         return SiteVideo(str(dest), title, author, duration, "哔哩哔哩", page_no)
