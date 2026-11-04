@@ -17,11 +17,17 @@
     "hint": "开启后，消息里出现 B 站/抖音视频链接（b23.tv、bilibili.com、v.douyin.com 等）会由插件内置的解析器（core/bili.py、core/douyin.py）下载到本地，再按同样方式抽帧理解。不依赖任何其他插件；若同时装了「万能解析器」，建议把它对 B 站/抖音的解析关掉，避免同一条链接下载两次。",
     "default": true
   },
+  "send_link_video": {
+    "description": "解析完把视频发到群里",
+    "type": "bool",
+    "default": true,
+    "hint": "和「万能解析器」一样：链接解析成功后，把下载到的视频作为一条视频消息发到当前会话，群友也能直接看。关掉则只下载到本地、抽帧给模型看，不往群里发。"
+  },
   "link_timeout": {
     "description": "链接解析超时（秒）",
-    "type": "string",
-    "options": ["60", "90", "120", "180", "300"],
-    "default": "90",
+    "type": "int",
+    "slider": {"min": 10, "max": 600, "step": 10},
+    "default": 90,
     "hint": "从识别链接到视频文件落地的最长等待时间，包含解析和下载。视频越大、网速越慢，需要给得越多。"
   },
   "link_quality": {
@@ -33,9 +39,9 @@
   },
   "link_max_mb": {
     "description": "单条链接视频大小上限（MB）",
-    "type": "string",
-    "options": ["20", "40", "60", "80", "120", "200"],
-    "default": "80",
+    "type": "int",
+    "slider": {"min": 10, "max": 500, "step": 10},
+    "default": 80,
     "hint": "下载超过这个大小会中止并提示。服务器内存和磁盘都有限，不建议超过 200。"
   },
   "link_max_minutes": {
@@ -175,27 +181,24 @@
     "hint": "单条视频从探测到出图的总超时，超时按底座降级不卡会话。0 = 跟随精度档位（low 90，medium 180，high 240 秒）。"
   },
   "video_sec_per_frame": {
-    "description": "等距抽帧间隔",
-    "type": "string",
-    "options": ["1", "2", "3", "4", "5", "6", "10"],
-    "labels": ["1 秒", "2 秒", "3 秒", "4 秒", "5 秒", "6 秒", "10 秒"],
-    "default": "4",
+    "description": "等距抽帧间隔（秒）",
+    "type": "int",
+    "slider": {"min": 1, "max": 30, "step": 1},
+    "default": 4,
     "hint": "只在「等距抽帧」模式或超时长退化时使用；变化分选帧不看这个值。"
   },
   "gif_max_frames": {
     "description": "GIF 一次最多抽几帧",
-    "type": "string",
-    "options": ["6", "9", "12", "16", "24", "32", "48"],
-    "labels": ["6 帧", "9 帧", "12 帧", "16 帧", "24 帧", "32 帧", "48 帧"],
-    "default": "12",
+    "type": "int",
+    "slider": {"min": 2, "max": 48, "step": 1},
+    "default": 12,
     "hint": "建议 9~16。抽到的帧会先按「每张宫格最多几格」装，装不下才拆成多张图。"
   },
   "gif_cells_per_grid": {
     "description": "GIF 每张宫格最多几格",
-    "type": "string",
-    "options": ["0", "4", "6", "9", "12", "16", "24"],
-    "labels": ["不拆（全塞一张）", "4 格", "6 格", "9 格", "12 格", "16 格", "24 格"],
-    "default": "9",
+    "type": "int",
+    "slider": {"min": 0, "max": 24, "step": 1},
+    "default": 9,
     "hint": "单格小于约 240 px 时字幕/表格文字开始认不准，建议 9（3×3）或 12（4×3）。0 = 不拆图。"
   },
   "gif_grid_columns": {

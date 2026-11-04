@@ -27,6 +27,7 @@ class ConfSchemaTest(unittest.TestCase):
             "enable_gif",
             "enable_video",
             "enable_link_parse",
+            "send_link_video",
             "link_timeout",
             "link_quality",
             "link_max_mb",
@@ -58,12 +59,34 @@ class ConfSchemaTest(unittest.TestCase):
         }
         self.assertEqual(expected, set(self.schema))
 
-    def test_finite_values_are_dropdowns(self) -> None:
+    def test_finite_values_are_dropdowns_or_sliders(self) -> None:
         free_text = {"ffmpeg_path", "bili_cookies", "douyin_cookies"}
         special = {"video_provider_id"}
         for key, spec in self.schema.items():
             with self.subTest(key=key):
-                self.assertNotEqual("int", spec.get("type"), "%s 不许用 int 枚举" % key)
+                if spec.get("type") == "int":
+                    # 数值项必须是带 min/max/step 的滑条，且默认值落在区间内。
+                    slider = spec.get("slider")
+                    self.assertIsInstance(slider, dict, "%s 的 int 配置必须有 slider" % key)
+                    lo, hi, step = (
+                        slider.get("min"),
+                        slider.get("max"),
+                        slider.get("step"),
+                    )
+                    self.assertIsInstance(lo, int)
+                    self.assertIsInstance(hi, int)
+                    self.assertIsInstance(step, int)
+                    self.assertLess(lo, hi)
+                    self.assertGreater(step, 0)
+                    self.assertLessEqual(step, hi - lo)
+                    default = spec.get("default")
+                    self.assertIsInstance(default, int, "%s 的默认值必须是整数" % key)
+                    self.assertGreaterEqual(default, lo)
+                    self.assertLessEqual(default, hi)
+                    continue
+                self.assertNotIn(
+                    spec.get("type"), ("float", "list", "dict"), "%s 类型不对" % key
+                )
                 if key in special:
                     self.assertEqual("string", spec.get("type"))
                     self.assertEqual("select_provider", spec.get("_special"))
@@ -84,6 +107,28 @@ class ConfSchemaTest(unittest.TestCase):
                 for opt in opts:
                     self.assertIsInstance(opt, str, "%s 的 options 必须全是字符串" % key)
                 self.assertIn(spec.get("default"), opts, "%s 默认值必须在 options 内" % key)
+
+    def test_numeric_sliders(self) -> None:
+        expected = {
+            "link_timeout": (10, 600, 10, 90),
+            "link_max_mb": (10, 500, 10, 80),
+            "video_sec_per_frame": (1, 30, 1, 4),
+            "gif_max_frames": (2, 48, 1, 12),
+            "gif_cells_per_grid": (0, 24, 1, 9),
+        }
+        for key, (lo, hi, step, default) in expected.items():
+            with self.subTest(key=key):
+                spec = self.schema[key]
+                self.assertEqual("int", spec["type"])
+                self.assertEqual(
+                    {"min": lo, "max": hi, "step": step}, spec["slider"]
+                )
+                self.assertEqual(default, spec["default"])
+
+    def test_send_link_video_default_on(self) -> None:
+        spec = self.schema["send_link_video"]
+        self.assertEqual("bool", spec["type"])
+        self.assertIs(True, spec["default"])
 
     def test_tier_and_mode(self) -> None:
         self.assertEqual(["low", "medium", "high"], self.schema["quality_tier"]["options"])

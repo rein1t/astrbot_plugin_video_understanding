@@ -54,14 +54,19 @@ AstrBot 原生对视频只把一段文字 `[Video Attachment: name x.mp4, path .
 - **AI 工具**：`read_video` / `read_gif`，可指定路径或链接、可临时加帧；
 - **宫格**：带 `t=1.5s` 时间戳，帧多了均衡拆成多张图，不挤成看不清的小格；
 - **降级**：没 ffmpeg、超时长、抽帧超时/失败、拼图失败都不会卡住会话；
-- **自检**：`/mrstatus`（别名 `媒体状态`）。
+- **把视频发回群**（默认开）：链接解析成功后，像「万能解析器」一样把下载到的
+  视频作为一条视频消息发到当前会话；配置 `send_link_video` 可关；
+- **会话级开关**：`/关闭解析` 关掉当前群的链接解析，`/开启解析` 恢复（管理员可用，
+  状态落在 `data/plugin_data/…/sessions.json`，重启不丢）；
+- **自检**：`/vustatus`（别名 `媒体状态`）。
 
-### 4. 配置全部是下拉菜单
+### 4. 配置是下拉菜单 + 滑条
 
-`_conf_schema.json` 里所有有限取值都是 `"type": "string"` + `"options": [...]`，
-AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 是自由文本；
-`video_provider_id` 用 AstrBot 的动态 provider 下拉（`_special: "select_provider"`），
-列出当前已配置的模型。
+`_conf_schema.json` 里的枚举 / 档位一律是 `"type": "string"` + `"options": [...]`，
+AstrBot 面板直接渲染下拉；纯数值项用 `"type": "int"` + `"slider": {min, max, step}`
+渲染成滑条（链接超时、单条大小、等距抽帧间隔、GIF 最大帧数、GIF 每宫格格数）。
+只有 `ffmpeg_path` / 两个 cookie 是自由文本；`video_provider_id` 用 AstrBot 的
+动态 provider 下拉（`_special: "select_provider"`），列出当前已配置的模型。
 
 ### 5. 可选「视频理解模型」
 
@@ -86,11 +91,26 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 链接不支持、下载超时、时长/大小超限或链接里没有视频时，只在说明里写一句原因，
 不影响正常聊天。`link_timeout` 是解析 + 下载的总预算。
 
+解析成功后默认**把视频发回当前会话**（`send_link_video: true`），群友不用点链接也能看；
+关掉它就只下载到本地、抽帧给模型看。同一个会话可以用 `/关闭解析` / `/开启解析`
+临时开关链接解析（管理员指令，按会话持久化），总开关仍是配置里的 `enable_link_parse`。
+
 > B 站匿名一般最高只能拿到 480P（视频理解只抽帧看图，480P 够用）；填了
 > `bili_cookies` 才会拿 720P/1080P。抖音会自动领匿名 `ttwid`，通常无需 cookie。
 >
 > 如果服务器上同时装了「万能解析器」，建议在它的配置里把 B 站/抖音关掉，
 > 否则同一条链接会被两个插件各下载一次。
+
+### 7. 会话指令
+
+| 指令 | 作用 |
+| --- | --- |
+| `/vustatus`（别名 `媒体状态`） | 自检：ffmpeg、精度档位、链接解析、本会话开关、发视频开关 |
+| `/关闭解析` | 关闭**当前会话**的 B 站/抖音链接解析（管理员指令） |
+| `/开启解析` | 恢复当前会话的链接解析（管理员指令） |
+
+会话开关只影响链接解析（GIF / 视频消息不受影响），状态写在
+`data/plugin_data/astrbot_plugin_video_understanding/sessions.json`，重载/重启不丢。
 
 ## 算法
 
@@ -117,7 +137,7 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 
 ## 配置
 
-在 AstrBot WebUI 的插件配置页里改。数值项都是字符串下拉。**`0` 表示跟随档位**
+在 AstrBot WebUI 的插件配置页里改。枚举是下拉，纯数值项是滑条。**`0` 表示跟随档位**
 （宫格/边长三项例外：`0` 分别表示不拆图 / 自动列数 / 不限制边长）；`-1` 只用于
 宫格/边长这三项，表示跟随档位。
 
@@ -128,9 +148,10 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 | `enable_gif` | `true` | GIF 阅读总开关 |
 | `enable_video` | `true` | 视频阅读总开关 |
 | `enable_link_parse` | `true` | B 站/抖音链接解析（内置，不依赖别的插件） |
-| `link_timeout` | `"90"` | 链接解析 + 下载的总超时（秒），下拉 60/90/120/180/300 |
+| `send_link_video` | `true` | 解析成功后把视频发回当前会话（像万能解析器；关掉只给模型看） |
+| `link_timeout` | `90` | 链接解析 + 下载的总超时（秒），滑条 10–600，步长 10 |
 | `link_quality` | `"480p"` | 期望清晰度；B 站匿名一般最高 480P |
-| `link_max_mb` | `"80"` | 单条链接视频大小上限（MB），下拉 20/40/60/80/120/200 |
+| `link_max_mb` | `80` | 单条链接视频大小上限（MB），滑条 10–500，步长 10 |
 | `link_max_minutes` | `"10"` | 单条链接视频时长上限（分钟），下拉 1/3/5/10/20/30 |
 | `bili_cookies` | `""` | B 站 cookie（`SESSDATA=…`），留空匿名 480P |
 | `douyin_cookies` | `""` | 抖音 cookie，一般留空（插件会自动领 ttwid） |
@@ -168,7 +189,7 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 | `integral_seconds` | `0` | 0=跟随档位；2/3/4/5 秒（积分窗口） |
 | `video_max_frames` | `0` | 0=跟随档位；6/9/12/16/20/24/32/48 |
 | `max_images` | `0` | 0=跟随档位；1/2/3/4 张 |
-| `video_sec_per_frame` | `4` | 仅 `uniform` / 超时长退化时生效；1–10 秒 |
+| `video_sec_per_frame` | `4` | 仅 `uniform` / 超时长退化时生效；滑条 1–30 秒 |
 
 ### 宫格与尺寸
 
@@ -189,8 +210,8 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 
 | 配置项 | 默认 | 说明 |
 | --- | --- | --- |
-| `gif_max_frames` | `12` | 6/9/12/16/24/32/48 |
-| `gif_cells_per_grid` | `9` | 0=不拆图；4/6/9/12/16/24 |
+| `gif_max_frames` | `12` | 一次最多抽几帧，滑条 2–48 |
+| `gif_cells_per_grid` | `9` | 每张宫格最多几格，滑条 0–24；0=不拆图 |
 | `gif_grid_columns` | `0` | 0=自动；2–6 列 |
 
 ## 安装
@@ -214,13 +235,14 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 ### 链接解析（内置）
 
 B 站/抖音链接解析是**插件自带**的，不依赖「万能解析器」，装好本插件就能用。
-`/mrstatus` 里会显示 `链接解析：开（内置 B 站/抖音，超时 90 秒，清晰度 480p，…）`。
+`/vustatus` 里会显示 `链接解析：开（内置 B 站/抖音，超时 90 秒，清晰度 480p，…）`、
+`本会话链接解析：开`、`解析后发视频：开`。
 如果服务器上同时装了「万能解析器」，建议把它配置里的 B 站/抖音关掉，避免同一条链接被下载两次。
 
 ### 装完自检
 
 ```text
-/mrstatus
+/vustatus
 ```
 
 确认 `ffmpeg：` 后面是真实路径，且精度档位/选帧模式符合预期；要用链接解析的，
@@ -238,7 +260,7 @@ python -m unittest discover -s tests -p "test*.py"
 
 `make_bench.py` 生成 15s 五段硬切、20s 静止屏幕、20s 一镜到底、60s 硬切循环四段；
 `bench_local.py` 对前三段跑 low / medium / high 三档，再单独测 60s 视频的三档。
-回归共 **85 项**，约 1.0s（2026-11-04：`Ran 85 tests in 0.957s / OK`）。
+回归共 **93 项**，约 1.0s（2026-11-04：`Ran 93 tests in 1.001s / OK`）。
 
 本机（Windows 10，Python 3.10.9，ffmpeg 2023-03-02 build）2026-11-04 三次复跑，
 表中为中位数：
@@ -282,7 +304,7 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
 - **内存**：插件进程 RSS 峰值 205 MB（10s 素材）/ 227 MB（1080p 素材）；ffmpeg 子进程
   本身约 55–58 MB。实测期间整机 available 稳定在 580–630 MB，无 OOM、无 swap 增长
   （该机 swap 本底已用约 1.1 GB，与本插件无关）。
-- **真机链路**：群里发 `/mrstatus`，返回 `ffmpeg：/usr/bin/ffmpeg`、`自动注入：开`、
+- **真机链路**：群里发 `/vustatus`，返回 `ffmpeg：/usr/bin/ffmpeg`、`自动注入：开`、
   `视频理解模型：跟随当前对话模型`；再用真实 QQ 消息让它 `read_video` 读服务器上的
   640×360 / 10s 样片，返回 4 帧宫格与「硬切 2、积分补帧 1、首尾 1」说明。
 - **真机自动注入（2026-11-04 13:51:47）**：群里引用一条视频、@Bot 说「看看这个」，
@@ -380,6 +402,7 @@ astrbot_plugin_video_understanding/
 │   ├── douyin.py           抖音：ttwid、分享页解析、无水印地址、下载
 │   ├── http.py             共享 httpx 客户端、JSON、流式下载与大小限制
 │   ├── site_types.py       SiteVideo 数据类
+│   ├── sessions.py         会话级开关的落盘读写（sessions.json）
 │   └── ffmpeg_path.py      ffmpeg 探测 + 调用 + 元信息解析
 ├── tests/
 │   ├── make_bench.py       生成硬切 / 一镜到底 / 静止 / 60s 基准视频
@@ -391,11 +414,12 @@ astrbot_plugin_video_understanding/
 │   ├── test_bili.py        B 站解析单测（固定样本 + MockTransport）
 │   ├── test_douyin.py      抖音解析单测（固定样本 + MockTransport）
 │   ├── fixtures/           bili_view / bili_playurl / spi / douyin_router 样本
-│   ├── test_config.py      配置表下拉/默认值校验
+│   ├── test_sessions.py    会话开关落盘单测
+│   ├── test_config.py      配置表下拉/滑条/默认值校验
 │   └── _stub.py            脱离 AstrBot 的 import 桩
 ├── third_party/see-now/    Apache-2.0 LICENSE + NOTICE
 ├── NOTICE                  第三方组件汇总
-├── _conf_schema.json       配置声明（下拉菜单）
+├── _conf_schema.json       配置声明（下拉菜单 + 数值滑条）
 ├── metadata.yaml           插件元信息
 └── requirements.txt        imageio-ffmpeg / pillow / httpx
 ```

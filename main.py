@@ -10,7 +10,7 @@
      时间点、附一段元信息说明，直接塞进本次请求。模型无需任何工具调用。
   2. AI 工具（read_gif / read_video）
      聊天里可以让 Bot 主动读取某个本地路径或链接的 GIF / 视频。
-  3. /mrstatus 指令
+  3. /vustatus 指令
      查看 ffmpeg 是否找到、当前配置，装机时自检用。
 
 设计纪律（都是踩过的坑）：
@@ -41,7 +41,7 @@ import mcp.types
 
 import astrbot.api.star as star
 from astrbot.api import logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Image, Reply, Video
 from astrbot.api.provider import ProviderRequest
 from astrbot.core.agent.message import ImageURLPart, TextPart
@@ -49,6 +49,7 @@ from astrbot.core.config.astrbot_config import AstrBotConfig
 
 from .core import links as links_mod
 from .core import media as media_mod
+from .core import sessions as sessions_mod
 from .core import selector
 from .core import vision
 from .core.ffmpeg_path import resolve_ffmpeg
@@ -78,6 +79,10 @@ _AUTO_EDGE_WANT = 2048
 _PLUGIN_NAME = "astrbot_plugin_video_understanding"
 _LINK_CACHE_DIR = "link_cache"
 _LINK_CACHE_DAYS = 7
+
+# 会话级「链接解析」开关（/开启解析、/关闭解析）落盘的文件名，
+# 与 link_cache 同级：data/plugin_data/<插件名>/sessions.json。
+_SESSION_STATE_FILE = "sessions.json"
 
 
 def _component_texts(comp) -> list[str]:
@@ -168,6 +173,8 @@ class VideoUnderstandingPlugin(star.Star):
         self._cache: dict[tuple, dict] = {}
         # 同一条消息可能被 agent 循环多次请求，链接只解析一次，避免重复下载。
         self._link_cache: dict[str, tuple[list[str], list[str], dict[str, str]]] = {}
+        # 会话级链接解析开关：umo -> False 表示该会话关掉了；缺省 = 开。
+        self._session_links: dict[str, bool] = {}
         self._edge_limit_cache: int | None = None
         self._edge_limit_key: int | None = None
         self._limit_raised_to = 0
@@ -192,6 +199,7 @@ class VideoUnderstandingPlugin(star.Star):
             self._cleanup_link_cache(self._link_cache_dir())
         except Exception as exc:  # noqa: BLE001
             logger.debug("视频理解：清理链接缓存失败（不影响使用）：%s", exc)
+        self._load_session_links()
         # 预热图片压缩上限。AstrBot 是在调用 on_llm_request 钩子「之前」就把
         # image_compress_options.max_size 读进局部变量的，所以我们等到第一次
         # 真处理媒体时才抬升已经来不及 —— 第一张宫格图仍会被压回 1280，每格
@@ -234,7 +242,7 @@ class VideoUnderstandingPlugin(star.Star):
         """把当前配置读成一份带钳制的快照。
 
         视频相关先交给 selector.resolve_options 按精度档位展开，再回填到
-        旧字段名，保证 _process_gif / /mrstatus 这些地方不用跟着改。
+        旧字段名，保证 _process_gif / /vustatus 这些地方不用跟着改。
         """
         raw = self.config
         eff = selector.resolve_options(raw)
@@ -245,6 +253,7 @@ class VideoUnderstandingPlugin(star.Star):
             "enable_gif": _cfg_bool(raw, "enable_gif", True),
             "enable_video": _cfg_bool(raw, "enable_video", True),
             "enable_link_parse": _cfg_bool(raw, "enable_link_parse", True),
+            "send_link_video": _cfg_bool(raw, "send_link_video", True),
             "link_timeout": _cfg_int(raw, "link_timeout", 90, 30, 600),
             "link_quality": link_quality,
             "link_max_mb": _cfg_int(raw, "link_max_mb", 80, 10, 300),
@@ -445,7 +454,7 @@ class VideoUnderstandingPlugin(star.Star):
         # 1b. B 站/抖音链接：内置解析器把视频落到本地，再走同一条处理链。
         link_notes: list[str] = []
         link_descs: dict[str, str] = {}
-        if opts["enable_link_parse"] and opts["enable_video"]:
+        if opts["enable_video"] and self._session_link_enabled(event):
             link_paths, link_notes, link_descs = await self._collect_link_videos(
                 event, opts
             )
@@ -608,6 +617,45 @@ class VideoUnderstandingPlugin(star.Star):
         except OSError:
             pass
 
+    # ------------------------------------------------------------------
+    # 会话级链接解析开关（/开启解析、/关闭解析）
+    # ------------------------------------------------------------------
+    def _session_state_path(self) -> Path:
+        """sessions.json 的路径（与 link_cache 同级）。"""
+        return self._link_cache_dir().parent / _SESSION_STATE_FILE
+
+    def _load_session_links(self) -> None:
+        """从 sessions.json 恢复各会话的开关；坏文件当没配过。"""
+        self._session_links = sessions_mod.load(self._session_state_path())
+        if self._session_links:
+            logger.info(
+                "视频理解：已恢复 %d 个会话的链接解析开关",
+                len(self._session_links),
+            )
+
+    def _save_session_links(self) -> None:
+        """原子写回 sessions.json（临时文件 + os.replace）。"""
+        if not sessions_mod.save(self._session_state_path(), self._session_links):
+            logger.warning("视频理解：保存会话开关失败（下次启动会恢复默认）")
+
+    def _session_link_enabled(self, event: AstrMessageEvent) -> bool:
+        """全局开关打开时，再看本会话有没有被 /关闭解析 关掉。"""
+        if not _cfg_bool(self.config, "enable_link_parse", True):
+            return False
+        umo = getattr(event, "unified_msg_origin", "") or ""
+        return self._session_links.get(umo, True)
+
+    def _set_session_links(self, event: AstrMessageEvent, enabled: bool) -> None:
+        """写会话开关：开 = 删除该会话的关闭记录（回到默认开）。"""
+        umo = getattr(event, "unified_msg_origin", "") or ""
+        if not umo:
+            return
+        if enabled:
+            self._session_links.pop(umo, None)
+        else:
+            self._session_links[umo] = False
+        self._save_session_links()
+
     @staticmethod
     def _message_texts(event: AstrMessageEvent) -> list[str]:
         """当前消息文本 + 引用消息里的文本，用来找视频链接。"""
@@ -698,7 +746,21 @@ class VideoUnderstandingPlugin(star.Star):
             else:
                 notes.append("[链接 %s] %s" % (url, res.note))
                 logger.warning("视频理解：链接解析失败 %s：%s", url, res.note)
+        # 像万能解析器那样把成品发到群里（每条消息只发一次；重复请求命中
+        # 上面的 _link_cache 后不会走到这里，所以不会二次刷屏）。
+        if paths and opts.get("send_link_video", True):
+            for path in paths:
+                await self._send_parsed_video(event, path)
         return remember((paths, notes, descs))
+
+    async def _send_parsed_video(self, event: AstrMessageEvent, path: str) -> None:
+        """把解析好的本地视频作为一条视频消息发到当前会话。"""
+        try:
+            await event.send(MessageChain([Video.fromFileSystem(path)]))
+            logger.info("视频理解：已把解析结果发到会话 %s", path)
+        except Exception as exc:  # noqa: BLE001
+            # 发不出去不影响模型看图，最多是群里少一条视频。
+            logger.warning("视频理解：把解析结果发到会话失败：%s", exc)
 
     # ------------------------------------------------------------------
     # 视频理解模型（可选）
@@ -794,6 +856,8 @@ class VideoUnderstandingPlugin(star.Star):
             return "视频阅读功能已在插件配置里关闭。"
         frames = max_frames if 2 <= int(max_frames or 0) <= _MAX_FRAMES else opts["video_max_frames"]
 
+        if links_mod.is_media_link(path.strip()) and not self._session_link_enabled(event):
+            return "本会话的链接解析已关闭（发 /开启解析 可以恢复）。"
         local = await self._localize(path)
         if not local:
             return "读不到这个文件：%s" % path
@@ -901,7 +965,31 @@ class VideoUnderstandingPlugin(star.Star):
     # ------------------------------------------------------------------
     # 自检指令
     # ------------------------------------------------------------------
-    @filter.command("mrstatus", alias={"媒体状态"})
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("开启解析", alias={"开启链接解析"})
+    async def cmd_enable_links(self, event: AstrMessageEvent):
+        """开启本会话的 B 站/抖音链接解析。"""
+        if not _cfg_bool(self.config, "enable_link_parse", True):
+            yield event.plain_result(
+                "插件配置里的「B 站 / 抖音链接解析」总开关是关的，先在插件配置里打开。"
+            )
+            return
+        self._set_session_links(event, True)
+        yield event.plain_result(
+            "已开启本会话的链接解析。发 B 站/抖音链接时我会先把视频下下来看画面。"
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("关闭解析", alias={"关闭链接解析"})
+    async def cmd_disable_links(self, event: AstrMessageEvent):
+        """关闭本会话的 B 站/抖音链接解析。"""
+        self._set_session_links(event, False)
+        yield event.plain_result(
+            "已关闭本会话的链接解析。再发 B 站/抖音链接，我不会下载视频；"
+            "发「/开启解析」可以恢复。"
+        )
+
+    @filter.command("vustatus", alias={"媒体状态"})
     async def cmd_status(self, event: AstrMessageEvent):
         """查看视频理解插件的运行状态（ffmpeg 路径、当前配置）。"""
         opts = self._opts()
@@ -974,6 +1062,10 @@ class VideoUnderstandingPlugin(star.Star):
                     )
                 )
             ),
+            "本会话链接解析："
+            + ("开" if self._session_link_enabled(event) else "关（发 /开启解析 恢复）"),
+            "解析后发视频："
+            + ("开（解析成功会发一条视频到本会话）" if opts["send_link_video"] else "关（只给模型看）"),
             "最多发 %d 张宫格图，每张最长边 %s"
             % (
                 opts["max_images"],
