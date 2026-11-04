@@ -263,7 +263,7 @@ python -m unittest discover -s tests -p "test*.py"
 
 `make_bench.py` 生成 15s 五段硬切、20s 静止屏幕、20s 一镜到底、60s 硬切循环四段；
 `bench_local.py` 对前三段跑 low / medium / high 三档，再单独测 60s 视频的三档。
-回归共 **95 项**，约 2.0s（2026-11-04：`Ran 95 tests in 2.036s / OK`）。
+回归共 **102 项**，约 2.9s（2026-11-04：`Ran 102 tests in 2.932s / OK`）。
 
 本机（Windows 10，Python 3.10.9，ffmpeg 2023-03-02 build）2026-11-04 三次复跑，
 表中为中位数：
