@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 
 import mcp.types
@@ -73,6 +74,24 @@ _AUTO_EDGE_WANT = 2048
 
 # 「万能解析器」的插件名：B 站/抖音链接交给它下载到本地。
 _PARSER_PLUGIN_NAME = "astrbot_plugin_parser"
+
+
+def _component_texts(comp) -> list[str]:
+    """把消息段里可读的文字/卡片 JSON 抽出来（找链接用）。
+
+    QQ 的分享卡片是 Json 段，链接藏在卡片字段里（如 qqdocurl），
+    所以这里把整个 data 序列化后一并交给链接提取。
+    """
+    text = getattr(comp, "text", None)
+    if isinstance(text, str) and text.strip():
+        return [text]
+    data = getattr(comp, "data", None)
+    if isinstance(data, dict):
+        try:
+            return [json.dumps(data, ensure_ascii=False)]
+        except (TypeError, ValueError):
+            return []
+    return []
 
 
 def _effective_frames(want: int, opts: dict, key: str = "cells_per_grid") -> int:
@@ -575,19 +594,23 @@ class VideoUnderstandingPlugin(star.Star):
     def _message_texts(event: AstrMessageEvent) -> list[str]:
         """当前消息文本 + 引用消息里的文本，用来找视频链接。"""
         texts: list[str] = []
-        msg = (getattr(event, "message_str", "") or "").strip()
-        if msg:
+        msg = getattr(event, "message_str", "") or ""
+        if msg.strip():
             texts.append(msg)
         chain = list(
             getattr(getattr(event, "message_obj", None), "message", []) or []
         )
         for comp in chain:
-            if not isinstance(comp, Reply):
-                continue
-            for sub in list(getattr(comp, "chain", []) or []):
-                text = getattr(sub, "text", None)
-                if isinstance(text, str) and text.strip():
-                    texts.append(text)
+            if isinstance(comp, Reply):
+                # 引用消息：纯文本在 message_str / chain 的文本段里，
+                # QQ 分享卡片则是 Json（链接藏在卡片字段里，如 qqdocurl）。
+                quoted = getattr(comp, "message_str", "") or ""
+                if quoted.strip():
+                    texts.append(quoted)
+                for sub in list(getattr(comp, "chain", []) or []):
+                    texts.extend(_component_texts(sub))
+            else:
+                texts.extend(_component_texts(comp))
         return texts
 
     @staticmethod
