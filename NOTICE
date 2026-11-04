@@ -31,7 +31,8 @@ astrbot_plugin_video_understanding — 第三方组件说明
 
    2026-11-04 核查：原始分发包内无 LICENSE / NOTICE / 仓库地址 / 联系方式，
    GitHub、Gitee、插件市场均未检索到同名公开仓库；逐行比对显示本插件与其
-   Python 代码约 95% 逐字重合（gif_reader.py、grid.py 为 100%）。因此本插件
-   只在自有 Bot 上运行，不公开推送、不上架、不对外分发。
+   Python 代码约 95% 逐字重合（gif_reader.py、grid.py 为 100%）。
+   2026-11-04 项目主人确认已取得原作者授权，本插件可以发布、上架；发布时
+   保留本 NOTICE，并继续注明底座来源与作者。
 
 除上述组件各自的许可证外，本仓库未额外声明许可证。
