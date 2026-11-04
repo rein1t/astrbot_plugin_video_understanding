@@ -173,6 +173,8 @@ class VideoUnderstandingPlugin(star.Star):
         self._cache: dict[tuple, dict] = {}
         # 同一条消息可能被 agent 循环多次请求，链接只解析一次，避免重复下载。
         self._link_cache: dict[str, tuple[list[str], list[str], dict[str, str]]] = {}
+        # 同一条消息的解析在途任务（on_message 与 on_llm_request 共用）。
+        self._link_tasks: dict[str, asyncio.Task] = {}
         # 会话级链接解析开关：umo -> False 表示该会话关掉了；缺省 = 开。
         self._session_links: dict[str, bool] = {}
         self._edge_limit_cache: int | None = None
@@ -426,6 +428,37 @@ class VideoUnderstandingPlugin(star.Star):
     # ------------------------------------------------------------------
     # 自动注入：on_llm_request
     # ------------------------------------------------------------------
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_message_links(self, event: AstrMessageEvent) -> None:
+        """不唤醒 Bot 也生效：群里只发一条 B 站/抖音链接，也把视频发回群里。
+
+        和「万能解析器」的行为对齐：裸链接不需要 @、不需要唤醒前缀。
+        这里只负责下载 + 转发；抽帧喂模型仍然走 on_llm_request（要唤醒）。
+        """
+        opts = self._opts()
+        if not opts["enable_link_parse"] or not opts["send_link_video"]:
+            return
+        if not opts["enable_video"] or not self._session_link_enabled(event):
+            return
+        # 只看本条消息自身（不展开引用链）：避免 Bot 回复里带了引用原文时
+        # 又把同一条链接下一遍、发一遍视频。
+        texts = [getattr(event, "message_str", "") or ""]
+        for comp in list(getattr(event.message_obj, "message", []) or []):
+            if not isinstance(comp, Reply):
+                texts.extend(_component_texts(comp))
+        urls = [
+            u
+            for u in links_mod.extract_links(*texts)[:2]
+            if links_mod.is_media_link(u)
+        ]
+        if not urls:
+            return
+        try:
+            await self._collect_link_videos(event, opts)
+        except Exception as exc:  # noqa: BLE001
+            # 链接解析失败不该影响群里其他消息，失败原因已经写进日志。
+            logger.warning("视频理解：处理裸链接消息失败：%s", exc)
+
     @filter.on_llm_request()
     async def on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
         """在请求发给模型之前，把 GIF / 视频替换成「宫格图 + 元信息说明」。
@@ -701,6 +734,29 @@ class VideoUnderstandingPlugin(star.Star):
         钩子，按 event 去重，避免第二次又去网络解析。
         """
         key = self._event_key(event)
+        if key:
+            cached = self._link_cache.get(key)
+            if cached is not None:
+                return cached
+            # 同一条消息可能同时被 on_message（不唤醒也发视频）和
+            # on_llm_request（唤醒后抽帧）处理：共用一个在途任务，
+            # 保证只下载一次、只发一次。
+            task = self._link_tasks.get(key)
+            if task is None:
+                task = asyncio.create_task(self._parse_links(event, opts))
+                self._link_tasks[key] = task
+            try:
+                return await task
+            finally:
+                if self._link_tasks.get(key) is task:
+                    self._link_tasks.pop(key, None)
+        return await self._parse_links(event, opts)
+
+    async def _parse_links(
+        self, event: AstrMessageEvent, opts: dict
+    ) -> tuple[list[str], list[str], dict[str, str]]:
+        """真正去网络解析链接并下载；结果按 event 缓存，视频只发一次。"""
+        key = self._event_key(event)
 
         def remember(
             value: tuple[list[str], list[str], dict[str, str]]
@@ -710,9 +766,6 @@ class VideoUnderstandingPlugin(star.Star):
                     self._link_cache.clear()
                 self._link_cache[key] = value
             return value
-
-        if key and key in self._link_cache:
-            return self._link_cache[key]
 
         urls = links_mod.extract_links(*self._message_texts(event))[:2]
         if not urls:
