@@ -1,0 +1,101 @@
+{
+ "code": 0,
+ "message": "0",
+ "data": {
+  "dash": {
+   "video": [
+    {
+     "id": 32,
+     "baseUrl": "https://cdn.example.com/v480_7.m4s",
+     "base_url": "https://cdn.example.com/v480_7.m4s",
+     "bandwidth": 66156,
+     "codecid": 7,
+     "codecs": "avc1.640033",
+     "width": 852,
+     "height": 480,
+     "mimeType": "video/mp4"
+    },
+    {
+     "id": 32,
+     "baseUrl": "https://cdn.example.com/v480_12.m4s",
+     "base_url": "https://cdn.example.com/v480_12.m4s",
+     "bandwidth": 79972,
+     "codecid": 12,
+     "codecs": "hvc1.1.6.L120.90",
+     "width": 852,
+     "height": 480,
+     "mimeType": "video/mp4"
+    },
+    {
+     "id": 16,
+     "baseUrl": "https://cdn.example.com/v360_12.m4s",
+     "base_url": "https://cdn.example.com/v360_12.m4s",
+     "bandwidth": 60776,
+     "codecid": 12,
+     "codecs": "hvc1.1.6.L120.90",
+     "width": 640,
+     "height": 360,
+     "mimeType": "video/mp4"
+    },
+    {
+     "id": 16,
+     "baseUrl": "https://cdn.example.com/v360_7.m4s",
+     "base_url": "https://cdn.example.com/v360_7.m4s",
+     "bandwidth": 50386,
+     "codecid": 7,
+     "codecs": "avc1.640033",
+     "width": 640,
+     "height": 360,
+     "mimeType": "video/mp4"
+    }
+   ],
+   "audio": [
+    {
+     "id": 30232,
+     "baseUrl": "https://cdn.example.com/a30232.m4s",
+     "base_url": "https://cdn.example.com/a30232.m4s",
+     "backupUrl": [
+      "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/59/95/43253829559/43253829559-1-30232.m4s?e=ig8euxZM2rNcNbdlhoNvNC8BqJIzNbfqXBvEqxTEto8BTrNvN0GvT90W5JZMkX_YN0MvXg8gNEV4NC8xNEV4N03eN0B5tZlqNxTEto8BTrNvNeZVuJ10Kj_g2UB02J0mN0B5tZlqNCNEto8BTrNvNC7MTX502C8f2jmMQJ6mqF2fka1mqx6gqj0eN0B599M=&platform=pc&gen=playurlv3&os=cosbv&nbs=1&trid=0e2c4dd1689f4f828d47d99a52b63fbu&og=cos&mid=0&deadline=1793780888&oi=795626950&uipk=5&upsig=7740276c038b7bdd6247ec6e39afd752&uparams=e,platform,gen,os,nbs,trid,og,mid,deadline,oi,uipk&bvc=vod&nettype=0&bw=76886&lrs=0&V=v3.0.9&agrr=1&buvid=8A2B775A-51DB-BFB8-BE54-B94554E089A587920infoc&build=0&dl=0&f=u_0_0&qn_dyeid=7b7b45e20c9ad9c2000949c86aead078&orderid=1,3",
+      "https://upos-sz-mirrorcosb.bilivideo.com/upgcxcode/59/95/43253829559/43253829559-1-30232.m4s?e=ig8euxZM2rNcNbdlhoNvNC8BqJIzNbfqXBvEqxTEto8BTrNvN0GvT90W5JZMkX_YN0MvXg8gNEV4NC8xNEV4N03eN0B5tZlqNxTEto8BTrNvNeZVuJ10Kj_g2UB02J0mN0B5tZlqNCNEto8BTrNvNC7MTX502C8f2jmMQJ6mqF2fka1mqx6gqj0eN0B599M=&nbs=1&gen=playurlv3&os=cosbbv&og=cos&platform=pc&mid=0&trid=0e2c4dd1689f4f828d47d99a52b63fbu&oi=795626950&uipk=5&deadline=1793780888&upsig=429316db1473a458257968dd58d4322c&uparams=e,nbs,gen,os,og,platform,mid,trid,oi,uipk,deadline&bvc=vod&nettype=0&bw=76886&lrs=0&V=v3.0.9&agrr=1&buvid=8A2B775A-51DB-BFB8-BE54-B94554E089A587920infoc&build=0&dl=0&f=u_0_0&qn_dyeid=7b7b45e20c9ad9c2000949c86aead078&orderid=2,3"
+     ],
+     "bandwidth": 70537,
+     "codecid": 0,
+     "codecs": "mp4a.40.2",
+     "width": 0,
+     "height": 0,
+     "mimeType": "audio/mp4"
+    },
+    {
+     "id": 30280,
+     "baseUrl": "https://cdn.example.com/a30280.m4s",
+     "base_url": "https://cdn.example.com/a30280.m4s",
+     "backupUrl": [
+      "https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/59/95/43253829559/43253829559-1-30280.m4s?e=ig8euxZM2rNcNbdlhoNvNC8BqJIzNbfqXBvEqxTEto8BTrNvN0GvT90W5JZMkX_YN0MvXg8gNEV4NC8xNEV4N03eN0B5tZlqNxTEto8BTrNvNeZVuJ10Kj_g2UB02J0mN0B5tZlqNCNEto8BTrNvNC7MTX502C8f2jmMQJ6mqF2fka1mqx6gqj0eN0B599M=&oi=795626950&uipk=5&mid=0&deadline=1793780888&nbs=1&os=hwbv&platform=pc&trid=0e2c4dd1689f4f828d47d99a52b63fbu&gen=playurlv3&og=hw&upsig=9dab37214b0ff3f797ffed3339132a9c&uparams=e,oi,uipk,mid,deadline,nbs,os,platform,trid,gen,og&bvc=vod&nettype=0&bw=129660&lrs=0&V=v3.0.9&build=0&dl=0&f=u_0_0&qn_dyeid=7b7b45e20c9ad9c2000949c86aead078&agrr=1&buvid=8A2B775A-51DB-BFB8-BE54-B94554E089A587920infoc&orderid=1,3",
+      "https://upos-sz-mirrorhwb.bilivideo.com/upgcxcode/59/95/43253829559/43253829559-1-30280.m4s?e=ig8euxZM2rNcNbdlhoNvNC8BqJIzNbfqXBvEqxTEto8BTrNvN0GvT90W5JZMkX_YN0MvXg8gNEV4NC8xNEV4N03eN0B5tZlqNxTEto8BTrNvNeZVuJ10Kj_g2UB02J0mN0B5tZlqNCNEto8BTrNvNC7MTX502C8f2jmMQJ6mqF2fka1mqx6gqj0eN0B599M=&os=hwbbv&og=hw&oi=795626950&nbs=1&gen=playurlv3&uipk=5&platform=pc&mid=0&deadline=1793780888&trid=0e2c4dd1689f4f828d47d99a52b63fbu&upsig=0779c0798979d6edff8490cb57a8acbb&uparams=e,os,og,oi,nbs,gen,uipk,platform,mid,deadline,trid&bvc=vod&nettype=0&bw=129660&lrs=0&V=v3.0.9&agrr=1&buvid=8A2B775A-51DB-BFB8-BE54-B94554E089A587920infoc&build=0&dl=0&f=u_0_0&qn_dyeid=7b7b45e20c9ad9c2000949c86aead078&orderid=2,3"
+     ],
+     "bandwidth": 118988,
+     "codecid": 0,
+     "codecs": "mp4a.40.2",
+     "width": 0,
+     "height": 0,
+     "mimeType": "audio/mp4"
+    },
+    {
+     "id": 30216,
+     "baseUrl": "https://cdn.example.com/a30216.m4s",
+     "base_url": "https://cdn.example.com/a30216.m4s",
+     "backupUrl": [
+      "https://upos-sz-estgoss.bilivideo.com/upgcxcode/59/95/43253829559/43253829559-1-30216.m4s?e=ig8euxZM2rNcNbdlhoNvNC8BqJIzNbfqXBvEqxTEto8BTrNvN0GvT90W5JZMkX_YN0MvXg8gNEV4NC8xNEV4N03eN0B5tZlqNxTEto8BTrNvNeZVuJ10Kj_g2UB02J0mN0B5tZlqNCNEto8BTrNvNC7MTX502C8f2jmMQJ6mqF2fka1mqx6gqj0eN0B599M=&og=ali&oi=795626950&platform=pc&gen=playurlv3&uipk=5&mid=0&deadline=1793780888&nbs=1&trid=0e2c4dd1689f4f828d47d99a52b63fbu&os=estgoss&upsig=3763524edb7b8d664b5b76bebae00524&uparams=e,og,oi,platform,gen,uipk,mid,deadline,nbs,trid,os&bvc=vod&nettype=0&bw=72112&lrs=0&V=v3.0.9&agrr=1&buvid=8A2B775A-51DB-BFB8-BE54-B94554E089A587920infoc&build=0&dl=0&f=u_0_0&qn_dyeid=7b7b45e20c9ad9c2000949c86aead078&orderid=1,3",
+      "https://upos-sz-mirroralib.bilivideo.com/upgcxcode/59/95/43253829559/43253829559-1-30216.m4s?e=ig8euxZM2rNcNbdlhoNvNC8BqJIzNbfqXBvEqxTEto8BTrNvN0GvT90W5JZMkX_YN0MvXg8gNEV4NC8xNEV4N03eN0B5tZlqNxTEto8BTrNvNeZVuJ10Kj_g2UB02J0mN0B5tZlqNCNEto8BTrNvNC7MTX502C8f2jmMQJ6mqF2fka1mqx6gqj0eN0B599M=&trid=0e2c4dd1689f4f828d47d99a52b63fbu&oi=795626950&uipk=5&mid=0&nbs=1&gen=playurlv3&os=alibbv&og=ali&platform=pc&deadline=1793780888&upsig=0c9d711dab42cc9a1ff7487fc30e49a7&uparams=e,trid,oi,uipk,mid,nbs,gen,os,og,platform,deadline&bvc=vod&nettype=0&bw=72112&lrs=0&V=v3.0.9&agrr=1&buvid=8A2B775A-51DB-BFB8-BE54-B94554E089A587920infoc&build=0&dl=0&f=u_0_0&qn_dyeid=7b7b45e20c9ad9c2000949c86aead078&orderid=2,3"
+     ],
+     "bandwidth": 66154,
+     "codecid": 0,
+     "codecs": "mp4a.40.2",
+     "width": 0,
+     "height": 0,
+     "mimeType": "audio/mp4"
+    }
+   ]
+  }
+ }
+}

@@ -73,19 +73,24 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 ### 6. B 站 / 抖音链接
 
 消息里带 B 站或抖音链接时（`b23.tv`、`bilibili.com`、`v.douyin.com`、`iesdouyin.com`），
-插件先借用已安装的「万能解析器」（`astrbot_plugin_parser`）把视频下载到本地，再走同一条
-抽帧 / 宫格 / 注入链路：
+插件**自己**把视频解析、下载到本地（`core/bili.py`、`core/douyin.py`），再走同一条
+抽帧 / 宫格 / 注入链路。**不需要另装「万能解析器」**：
 
 - 正文里直接发链接（群里要带唤醒前缀，如 `鱼 https://b23.tv/…`；私聊直接发）；
 - 引用一条消息后再发链接（引用里的链接也算）；
 - QQ 分享卡片同样识别：链接藏在卡片的 Json 字段里（如 `qqdocurl`）也能抽出来；
 - 模型用 `read_video` 工具读链接（B 站/抖音页面，或其他 http/https 视频直链）。
 
-同一条消息最多处理 2 个链接。解析器没装、链接不支持、下载超时或链接里没有视频时，
-只在说明里写一句原因，不影响正常聊天。`link_timeout` 是解析 + 下载的总预算。
+同一条消息最多处理 2 个链接，下载结果按 `bvid/作品号` 缓存在
+`data/plugin_data/astrbot_plugin_video_understanding/link_cache/`，7 天后清理。
+链接不支持、下载超时、时长/大小超限或链接里没有视频时，只在说明里写一句原因，
+不影响正常聊天。`link_timeout` 是解析 + 下载的总预算。
 
-「万能解析器」是可选依赖：不装时其余功能照常，只是链接不会被下载。它自己会先把视频
-发到聊天里，插件随后读到同一个缓存文件，因此通常不会下载两次。
+> B 站匿名一般最高只能拿到 480P（视频理解只抽帧看图，480P 够用）；填了
+> `bili_cookies` 才会拿 720P/1080P。抖音会自动领匿名 `ttwid`，通常无需 cookie。
+>
+> 如果服务器上同时装了「万能解析器」，建议在它的配置里把 B 站/抖音关掉，
+> 否则同一条链接会被两个插件各下载一次。
 
 ## 算法
 
@@ -122,8 +127,13 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 | --- | --- | --- |
 | `enable_gif` | `true` | GIF 阅读总开关 |
 | `enable_video` | `true` | 视频阅读总开关 |
-| `enable_link_parse` | `true` | B 站/抖音链接解析（依赖万能解析器，没装自动跳过） |
+| `enable_link_parse` | `true` | B 站/抖音链接解析（内置，不依赖别的插件） |
 | `link_timeout` | `"90"` | 链接解析 + 下载的总超时（秒），下拉 60/90/120/180/300 |
+| `link_quality` | `"480p"` | 期望清晰度；B 站匿名一般最高 480P |
+| `link_max_mb` | `"80"` | 单条链接视频大小上限（MB），下拉 20/40/60/80/120/200 |
+| `link_max_minutes` | `"10"` | 单条链接视频时长上限（分钟），下拉 1/3/5/10/20/30 |
+| `bili_cookies` | `""` | B 站 cookie（`SESSDATA=…`），留空匿名 480P |
+| `douyin_cookies` | `""` | 抖音 cookie，一般留空（插件会自动领 ttwid） |
 | `auto_inject` | `true` | 自动注入；关掉后只能靠模型调工具 |
 | `raise_image_compress_limit` | `true` | 加载时把 AstrBot 图片压缩上限抬到 2048 |
 | `show_labels` | `true` | 宫格上标 `t=1.5s` 时间戳 |
@@ -201,12 +211,11 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 手动拷贝不会触发 AstrBot 的依赖自动安装；`imageio-ffmpeg` 是懒加载的，不装也能 import，
 但视频抽帧会降级。
 
-### 可选：装「万能解析器」
+### 链接解析（内置）
 
-想让插件直接看 B 站/抖音链接，需要另装 `astrbot_plugin_parser`（万能解析器，作者
-Zhalslar，从 AstrBot 插件市场安装）。装好后不用改本插件配置；`/mrstatus` 里会显示
-`链接解析：开（万能解析器已就绪，超时 90 秒）`。没装时显示 `❌ 没找到万能解析器`，
-其余功能不受影响。
+B 站/抖音链接解析是**插件自带**的，不依赖「万能解析器」，装好本插件就能用。
+`/mrstatus` 里会显示 `链接解析：开（内置 B 站/抖音，超时 90 秒，清晰度 480p，…）`。
+如果服务器上同时装了「万能解析器」，建议把它配置里的 B 站/抖音关掉，避免同一条链接被下载两次。
 
 ### 装完自检
 
@@ -215,7 +224,7 @@ Zhalslar，从 AstrBot 插件市场安装）。装好后不用改本插件配置
 ```
 
 确认 `ffmpeg：` 后面是真实路径，且精度档位/选帧模式符合预期；要用链接解析的，
-再看一眼 `链接解析：` 那行是不是「万能解析器已就绪」。
+再看一眼 `链接解析：` 那行是不是「开（内置 B 站/抖音…）」。
 
 ## 本机验收
 
@@ -229,7 +238,7 @@ python -m unittest discover -s tests -p "test*.py"
 
 `make_bench.py` 生成 15s 五段硬切、20s 静止屏幕、20s 一镜到底、60s 硬切循环四段；
 `bench_local.py` 对前三段跑 low / medium / high 三档，再单独测 60s 视频的三档。
-回归共 **62 项**，约 0.6s（2026-11-04：`Ran 62 tests in 0.610s / OK`）。
+回归共 **85 项**，约 1.0s（2026-11-04：`Ran 85 tests in 0.957s / OK`）。
 
 本机（Windows 10，Python 3.10.9，ffmpeg 2023-03-02 build）2026-11-04 三次复跑，
 表中为中位数：
@@ -297,9 +306,10 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
 | 宫格拼图失败 | 退回附首帧 |
 | 文件读不出来 / 超过 32 MB | 明确告诉模型「读不出来」 |
 | 配置写成脏值 | 自动退回默认值并钳制到合法区间 |
-| 链接解析：没装万能解析器 | 跳过链接，说明里注一句「没有找到万能解析器」 |
-| 链接解析：平台不支持 / 解析失败 | 只回一句失败原因，正常聊天不受影响 |
-| 链接解析：下载超时 | 放弃本轮，下载任务继续跑；下一轮通常能命中缓存 |
+| 链接解析：链接平台不支持 | 当作普通文本，不下载 |
+| 链接解析：B 站 412 风控 / 接口报错 | 回一句失败原因，正常聊天不受影响 |
+| 链接解析：抖音图文作品 / 作品不可见 | 回一句原因，不抽帧 |
+| 链接解析：下载超时 / 超过大小或时长上限 | 放弃本轮并说明原因，不影响聊天 |
 
 ## 性能与限制
 
@@ -329,6 +339,12 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
 
 根目录 `NOTICE` 汇总了以上组件。除第三方组件各自的许可证外，本仓库未额外声明许可证。
 
+3. **astrbot_plugin_parser v1.6.1（接口调研参考，未拷贝代码）**（作者：Zhalslar，MIT License）
+   - 内置 B 站/抖音解析在实现前调研了它的接口与字段（B 站 `view`/`playurl`、抖音
+     `_ROUTER_DATA` 与 ttwid 流程），但 `core/bili.py`、`core/douyin.py`、`core/http.py`
+     均为独立实现，没有搬运其源码；`tests/fixtures/` 中的样本是公开接口返回结构。
+   - 特此注明参考来源，以尊重原作者的调研劳动。
+
 **授权情况（2026-11-04 更新）**：原始分发包 `astrbot_plugin_media_reader.zip`（v1.2.0）
 内没有 LICENSE / NOTICE / 仓库地址 / 联系方式；GitHub、Gitee、插件市场均未检索到
 同名公开仓库。逐行比对显示本插件与底座代码约 95% 逐字重合（`core/gif_reader.py`、
@@ -351,7 +367,12 @@ astrbot_plugin_video_understanding/
 │   ├── media.py            纯计算层：describe_gif / describe_video / compose_grids
 │   ├── vision.py           视频理解模型调用：提示词、临时图、清理
 │   ├── gif_reader.py       GIF 纯字节解析 + Pillow 抽帧
-│   ├── links.py            B 站/抖音链接识别 + 调万能解析器下载
+│   ├── links.py            链接识别 / 描述 / 抓取入口（超时与错误文案）
+│   ├── sites.py            按域名分派 B 站 / 抖音
+│   ├── bili.py             B 站：领游客 cookie、view/playurl、选流、下载
+│   ├── douyin.py           抖音：ttwid、分享页解析、无水印地址、下载
+│   ├── http.py             共享 httpx 客户端、JSON、流式下载与大小限制
+│   ├── site_types.py       SiteVideo 数据类
 │   └── ffmpeg_path.py      ffmpeg 探测 + 调用 + 元信息解析
 ├── tests/
 │   ├── make_bench.py       生成硬切 / 一镜到底 / 静止 / 60s 基准视频
@@ -359,12 +380,15 @@ astrbot_plugin_video_understanding/
 │   ├── test_cuts.py        网格/HSV/打分单测
 │   ├── test_selector.py    选帧规则单测
 │   ├── test_vision.py      视频理解模型调用层单测
-│   ├── test_links.py       链接识别 + 解析器调用单测
+│   ├── test_links.py       链接识别 / 超时 / 错误映射单测
+│   ├── test_bili.py        B 站解析单测（固定样本 + MockTransport）
+│   ├── test_douyin.py      抖音解析单测（固定样本 + MockTransport）
+│   ├── fixtures/           bili_view / bili_playurl / spi / douyin_router 样本
 │   ├── test_config.py      配置表下拉/默认值校验
 │   └── _stub.py            脱离 AstrBot 的 import 桩
 ├── third_party/see-now/    Apache-2.0 LICENSE + NOTICE
 ├── NOTICE                  第三方组件汇总
 ├── _conf_schema.json       配置声明（下拉菜单）
 ├── metadata.yaml           插件元信息
-└── requirements.txt        imageio-ffmpeg / pillow
+└── requirements.txt        imageio-ffmpeg / pillow / httpx
 ```

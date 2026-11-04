@@ -1,0 +1,24 @@
+{
+ "code": 0,
+ "message": "0",
+ "data": {
+  "bvid": "BV1Rp4c68EBj",
+  "aid": 117544664962741,
+  "title": "全世界都在养鱼，只有我在思考鱼怎么炒才好",
+  "duration": 12,
+  "pic": "http://i1.hdslb.com/bfs/archive/a50968600c52e8c33eed8b1c64acc49c3d8df608.jpg",
+  "owner": {
+   "mid": 443535375,
+   "name": "语言学家小普",
+   "face": "https://i0.hdslb.com/bfs/face/845bf819b71387da82d50c47d39e648d151a4ba6.jpg"
+  },
+  "pages": [
+   {
+    "page": 1,
+    "cid": 43253829559,
+    "duration": 12,
+    "part": "全世界都在养鱼，只有我在思考鱼怎么炒才好"
+   }
+  ]
+ }
+}

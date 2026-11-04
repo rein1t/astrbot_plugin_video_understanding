@@ -14,7 +14,7 @@
   "enable_link_parse": {
     "description": "B 站 / 抖音链接解析",
     "type": "bool",
-    "hint": "开启后，消息里出现 B 站/抖音视频链接（b23.tv、bilibili.com、v.douyin.com 等）会交给已安装的「万能解析器」下载到本地，再按同样方式抽帧理解。没装万能解析器时自动跳过，并在回复里说明。",
+    "hint": "开启后，消息里出现 B 站/抖音视频链接（b23.tv、bilibili.com、v.douyin.com 等）会由插件内置的解析器（core/bili.py、core/douyin.py）下载到本地，再按同样方式抽帧理解。不依赖任何其他插件；若同时装了「万能解析器」，建议把它对 B 站/抖音的解析关掉，避免同一条链接下载两次。",
     "default": true
   },
   "link_timeout": {
@@ -23,6 +23,39 @@
     "options": ["60", "90", "120", "180", "300"],
     "default": "90",
     "hint": "从识别链接到视频文件落地的最长等待时间，包含解析和下载。视频越大、网速越慢，需要给得越多。"
+  },
+  "link_quality": {
+    "description": "B 站下载清晰度",
+    "type": "string",
+    "options": ["360p", "480p", "720p", "1080p"],
+    "default": "480p",
+    "hint": "B 站未登录通常最高只能拿到 480P，选更高也会自动退回实际可用的最高流。抖音不受此项影响（总是拿无水印的最佳流）。视频理解只抽帧看图，480P 一般够用。"
+  },
+  "link_max_mb": {
+    "description": "单条链接视频大小上限（MB）",
+    "type": "string",
+    "options": ["20", "40", "60", "80", "120", "200"],
+    "default": "80",
+    "hint": "下载超过这个大小会中止并提示。服务器内存和磁盘都有限，不建议超过 200。"
+  },
+  "link_max_minutes": {
+    "description": "单条链接视频时长上限（分钟）",
+    "type": "string",
+    "options": ["1", "3", "5", "10", "20", "30"],
+    "default": "10",
+    "hint": "超过这个时长的视频不下载，直接提示太长（避免下十分钟的视频只为看两秒）。"
+  },
+  "bili_cookies": {
+    "description": "B 站 cookies（可选）",
+    "type": "text",
+    "default": "",
+    "hint": "形如 SESSDATA=xxx; bili_jct=yyy。不填也能下公开视频（一般 480P）；填了才能拿 720P/1080P 和高码率流。留空即可。"
+  },
+  "douyin_cookies": {
+    "description": "抖音 cookies（可选）",
+    "type": "text",
+    "default": "",
+    "hint": "一般留空：插件会自动领匿名 ttwid。只有频繁被验证时才需要把浏览器里的 cookie 贴进来（ttwid=...; msToken=...）。"
   },
   "auto_inject": {
     "description": "自动注入（无需模型调用工具）",

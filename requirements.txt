@@ -8,3 +8,6 @@ imageio-ffmpeg>=0.6.0
 
 # Pillow 是 AstrBot 自带依赖，这里显式声明只是为了版本兜底（已装则跳过）。
 pillow>=9.0.0
+
+# 内置 B 站/抖音解析用 httpx（AstrBot 本身也依赖它，这里显式声明兜底）。
+httpx>=0.24

@@ -34,6 +34,8 @@ import asyncio
 import base64
 import json
 import os
+import time
+from pathlib import Path
 
 import mcp.types
 
@@ -72,8 +74,10 @@ _MAX_CELLS_PER_GRID = 24
 # 以上就不再涨 token，再大纯属浪费带宽。
 _AUTO_EDGE_WANT = 2048
 
-# 「万能解析器」的插件名：B 站/抖音链接交给它下载到本地。
-_PARSER_PLUGIN_NAME = "astrbot_plugin_parser"
+# 插件名与内置链接缓存目录：B 站/抖音解析结果落在 data/plugin_data/<插件>/link_cache。
+_PLUGIN_NAME = "astrbot_plugin_video_understanding"
+_LINK_CACHE_DIR = "link_cache"
+_LINK_CACHE_DAYS = 7
 
 
 def _component_texts(comp) -> list[str]:
@@ -178,12 +182,16 @@ class VideoUnderstandingPlugin(star.Star):
         initialize() 里唯一允许的写操作就是改一个整数配置（约 5 毫秒）。
         """
         logger.info(
-            "视频理解插件已加载：GIF=%s，视频=%s，链接解析=%s，自动注入=%s",
+            "视频理解插件已加载：GIF=%s，视频=%s，链接解析=%s（内置），自动注入=%s",
             _cfg_bool(self.config, "enable_gif", True),
             _cfg_bool(self.config, "enable_video", True),
             _cfg_bool(self.config, "enable_link_parse", True),
             _cfg_bool(self.config, "auto_inject", True),
         )
+        try:
+            self._cleanup_link_cache(self._link_cache_dir())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("视频理解：清理链接缓存失败（不影响使用）：%s", exc)
         # 预热图片压缩上限。AstrBot 是在调用 on_llm_request 钩子「之前」就把
         # image_compress_options.max_size 读进局部变量的，所以我们等到第一次
         # 真处理媒体时才抬升已经来不及 —— 第一张宫格图仍会被压回 1280，每格
@@ -230,11 +238,19 @@ class VideoUnderstandingPlugin(star.Star):
         """
         raw = self.config
         eff = selector.resolve_options(raw)
+        link_quality = (_cfg_str(raw, "link_quality", "480p") or "").strip().lower()
+        if link_quality not in ("360p", "480p", "720p", "1080p"):
+            link_quality = "480p"
         return {
             "enable_gif": _cfg_bool(raw, "enable_gif", True),
             "enable_video": _cfg_bool(raw, "enable_video", True),
             "enable_link_parse": _cfg_bool(raw, "enable_link_parse", True),
             "link_timeout": _cfg_int(raw, "link_timeout", 90, 30, 600),
+            "link_quality": link_quality,
+            "link_max_mb": _cfg_int(raw, "link_max_mb", 80, 10, 300),
+            "link_max_minutes": _cfg_int(raw, "link_max_minutes", 10, 1, 60),
+            "bili_cookies": _cfg_str(raw, "bili_cookies", "").strip(),
+            "douyin_cookies": _cfg_str(raw, "douyin_cookies", "").strip(),
             "auto_inject": _cfg_bool(raw, "auto_inject", True),
             "gif_max_frames": _cfg_int(raw, "gif_max_frames", 12, 2, _MAX_FRAMES),
             "gif_grid_columns": _cfg_int(raw, "gif_grid_columns", 0, 0, 6),
@@ -426,7 +442,7 @@ class VideoUnderstandingPlugin(star.Star):
                 for sub in list(getattr(comp, "chain", []) or []):
                     await self._collect_comp(sub, opts, gif_paths, video_paths)
 
-        # 1b. B 站/抖音链接：借「万能解析器」把视频落到本地，再走同一条处理链。
+        # 1b. B 站/抖音链接：内置解析器把视频落到本地，再走同一条处理链。
         link_notes: list[str] = []
         link_descs: dict[str, str] = {}
         if opts["enable_link_parse"] and opts["enable_video"]:
@@ -557,38 +573,40 @@ class VideoUnderstandingPlugin(star.Star):
             logger.debug("解析媒体组件失败：%s", exc)
 
     # ------------------------------------------------------------------
-    # B 站 / 抖音链接（借「万能解析器」下载到本地，再走视频理解）
+    # B 站 / 抖音链接（内置解析：core/bili.py、core/douyin.py）
     # ------------------------------------------------------------------
-    def _parser_plugin(self):
-        """找已加载的「万能解析器」插件实例；没装 / 不可用返回 None。"""
-        meta = None
+    def _link_cache_dir(self) -> Path:
+        """链接视频的落盘目录（data/plugin_data/<插件名>/link_cache）。"""
         try:
-            getter = getattr(self.context, "get_registered_star", None)
-            if callable(getter):
-                meta = getter(_PARSER_PLUGIN_NAME)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("视频理解：get_registered_star 失败：%s", exc)
-        if meta is None:
-            try:
-                stars = self.context.get_all_stars()
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("视频理解：读取插件注册表失败：%s", exc)
-                stars = None
-            for cand in stars or []:
-                name = (getattr(cand, "name", "") or "") or (
-                    getattr(cand, "root_dir_name", "") or ""
-                )
-                if name == _PARSER_PLUGIN_NAME:
-                    meta = cand
-                    break
-        if meta is None:
-            logger.debug("视频理解：没有安装「万能解析器」（%s）", _PARSER_PLUGIN_NAME)
-            return None
-        inst = getattr(meta, "star_cls", None)
-        if inst is not None and hasattr(inst, "parse_url"):
-            return inst
-        logger.warning("视频理解：找到万能解析器，但拿不到可用的插件实例")
-        return None
+            from astrbot.core.utils.astrbot_path import (
+                get_astrbot_plugin_data_path,
+            )
+
+            root = Path(get_astrbot_plugin_data_path()) / _PLUGIN_NAME
+        except Exception:  # noqa: BLE001
+            root = Path(os.getcwd()) / "data" / "plugin_data" / _PLUGIN_NAME
+        cache = root / _LINK_CACHE_DIR
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.warning("视频理解：创建链接缓存目录失败：%s", exc)
+        return cache
+
+    @staticmethod
+    def _cleanup_link_cache(cache: Path, days: int = _LINK_CACHE_DAYS) -> None:
+        """清掉超过 N 天的链接缓存（只删本插件下载的 mp4/.part）。"""
+        cutoff = time.time() - max(1, days) * 86400
+        try:
+            for item in cache.iterdir():
+                if not item.is_file() or item.suffix not in (".mp4", ".part"):
+                    continue
+                try:
+                    if item.stat().st_mtime < cutoff:
+                        item.unlink()
+                except OSError:
+                    continue
+        except OSError:
+            pass
 
     @staticmethod
     def _message_texts(event: AstrMessageEvent) -> list[str]:
@@ -629,9 +647,9 @@ class VideoUnderstandingPlugin(star.Star):
     ) -> tuple[list[str], list[str], dict[str, str]]:
         """把消息里的 B 站/抖音链接解析成本地视频（最多前 2 条）。
 
-        返回 (本地路径列表, 失败说明列表, 路径 -> 说明)。解析器自己的消息
-        处理器通常已经下载并缓存过同一个视频，这里再调 parse_url 会直接
-        命中缓存，不会重复下载。agent 循环可能对同一条消息多次调用这个
+        返回 (本地路径列表, 失败说明列表, 路径 -> 说明)。解析下载由插件
+        内置的 core/bili.py、core/douyin.py 完成，不再依赖别的插件；同一条
+        消息的下载结果会落盘复用。agent 循环可能对同一条消息多次调用这个
         钩子，按 event 去重，避免第二次又去网络解析。
         """
         key = self._event_key(event)
@@ -651,21 +669,21 @@ class VideoUnderstandingPlugin(star.Star):
         urls = links_mod.extract_links(*self._message_texts(event))[:2]
         if not urls:
             return remember(([], [], {}))
-        parser = self._parser_plugin()
-        if parser is None:
-            return remember(
-                (
-                    [],
-                    [
-                        "[链接] 检测到视频链接，但没有找到「万能解析器」"
-                        "（%s），无法下载。" % _PARSER_PLUGIN_NAME
-                    ],
-                    {},
-                )
-            )
-        timeout = float(opts["link_timeout"])
+        cache_dir = self._link_cache_dir()
         results = await asyncio.gather(
-            *[links_mod.fetch_video_via_parser(parser, url, timeout) for url in urls]
+            *[
+                links_mod.fetch_video(
+                    url,
+                    cache_dir=cache_dir,
+                    timeout=float(opts["link_timeout"]),
+                    max_mb=int(opts["link_max_mb"]),
+                    max_minutes=int(opts["link_max_minutes"]),
+                    quality=opts["link_quality"],
+                    bili_cookies=opts["bili_cookies"],
+                    douyin_cookies=opts["douyin_cookies"],
+                )
+                for url in urls
+            ]
         )
         paths: list[str] = []
         notes: list[str] = []
@@ -767,8 +785,8 @@ class VideoUnderstandingPlugin(star.Star):
 
         Args:
             path(string): 视频文件的本地绝对路径；或 B 站/抖音链接（https://b23.tv/…、
-                https://www.bilibili.com/video/…、https://v.douyin.com/…），这类链接会
-                交给「万能解析器」下载成本地文件；也可以是其他 http/https 视频直链。
+                https://www.bilibili.com/video/…、https://v.douyin.com/…），这类链接会由
+                插件内置的解析器下载成本地文件；也可以是其他 http/https 视频直链。
             max_frames(number): 最多抽几帧，0 表示用插件配置的默认值（通常 12）。范围 2~48。
         """
         opts = self._opts()
@@ -850,14 +868,16 @@ class VideoUnderstandingPlugin(star.Star):
         p = path.strip()
         if p.startswith(("http://", "https://")):
             if links_mod.is_media_link(p):
-                parser = self._parser_plugin()
-                if parser is None:
-                    logger.warning(
-                        "视频理解：%s 需要「万能解析器」，但没找到该插件", p
-                    )
-                    return None
-                fetched = await links_mod.fetch_video_via_parser(
-                    parser, p, self._opts()["link_timeout"]
+                opts = self._opts()
+                fetched = await links_mod.fetch_video(
+                    p,
+                    cache_dir=self._link_cache_dir(),
+                    timeout=float(opts["link_timeout"]),
+                    max_mb=int(opts["link_max_mb"]),
+                    max_minutes=int(opts["link_max_minutes"]),
+                    quality=opts["link_quality"],
+                    bili_cookies=opts["bili_cookies"],
+                    douyin_cookies=opts["douyin_cookies"],
                 )
                 if not fetched.ok:
                     logger.warning("视频理解：链接下载失败 %s：%s", p, fetched.note)
@@ -945,9 +965,13 @@ class VideoUnderstandingPlugin(star.Star):
                 "关"
                 if not opts["enable_link_parse"]
                 else (
-                    "开（万能解析器已就绪，超时 %d 秒）" % opts["link_timeout"]
-                    if self._parser_plugin()
-                    else "开（❌ 没找到万能解析器 astrbot_plugin_parser）"
+                    "开（内置 B 站/抖音，超时 %d 秒，清晰度 %s，单条上限 %d MB / %d 分钟）"
+                    % (
+                        opts["link_timeout"],
+                        opts["link_quality"],
+                        opts["link_max_mb"],
+                        opts["link_max_minutes"],
+                    )
                 )
             ),
             "最多发 %d 张宫格图，每张最长边 %s"

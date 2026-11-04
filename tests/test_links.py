@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""B 站 / 抖音链接识别的单测（不启动 AstrBot）。"""
+"""B 站 / 抖音链接识别的单测（不启动 AstrBot，不联网）。"""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core import links  # noqa: E402
+from core import http, links  # noqa: E402
+from core.site_types import SiteVideo  # noqa: E402
 
 
 class IsMediaLinkTest(unittest.TestCase):
@@ -77,48 +79,28 @@ class ExtractLinksTest(unittest.TestCase):
         self.assertEqual(["HTTPS://B23.TV/AbC"], got)
 
 
-class _FakePlatform:
-    display_name = "哔哩哔哩"
+class DescribeTest(unittest.TestCase):
+    def test_full(self) -> None:
+        site = SiteVideo(
+            "/tmp/bili-BV1xx411c7mD-p2-480p.mp4",
+            "标题" * 40,
+            "测试UP",
+            201.0,
+            "哔哩哔哩",
+            2,
+        )
+        note = links.describe(site)
+        self.assertIn("链接视频｜哔哩哔哩", note)
+        self.assertIn("《", note)
+        self.assertIn("…》", note)  # 标题超过 60 字被截断
+        self.assertIn("作者 测试UP", note)
+        self.assertIn("时长 3:21", note)
+        self.assertIn("第 2 P", note)
+        self.assertIn("bili-BV1xx411c7mD-p2-480p.mp4", note)
 
-
-class _FakeAuthor:
-    name = "测试UP"
-
-
-class _FakeContent:
-    def __init__(self, path=None, delay: float = 0.0) -> None:
-        self.path = path
-        self.delay = delay
-        self.duration = 201.0
-
-    async def get_path(self):
-        if self.delay:
-            await asyncio.sleep(self.delay)
-        return self.path
-
-
-class _FakeResult:
-    def __init__(self, contents) -> None:
-        self.platform = _FakePlatform()
-        self.title = "一个用来测试的视频"
-        self.author = _FakeAuthor()
-        self.video_contents = contents
-
-
-class _FakeParser:
-    def __init__(self, result=None, delay: float = 0.0, exc: Exception | None = None) -> None:
-        self.result = result
-        self.delay = delay
-        self.exc = exc
-        self.calls: list[str] = []
-
-    async def parse_url(self, url: str):
-        self.calls.append(url)
-        if self.delay:
-            await asyncio.sleep(self.delay)
-        if self.exc:
-            raise self.exc
-        return self.result
+    def test_minimal(self) -> None:
+        note = links.describe(SiteVideo("x.mp4", "", "", 0, "抖音"))
+        self.assertEqual("链接视频｜抖音｜已下载到 x.mp4", note)
 
 
 class FetchVideoTest(unittest.IsolatedAsyncioTestCase):
@@ -131,61 +113,63 @@ class FetchVideoTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         Path(self.path).unlink(missing_ok=True)
 
-    async def test_success_returns_path_and_note(self) -> None:
-        parser = _FakeParser(_FakeResult([_FakeContent(self.path)]))
-        res = await links.fetch_video_via_parser(parser, "https://b23.tv/x", timeout=5)
+    async def test_success_passes_limits_and_builds_note(self) -> None:
+        seen: dict = {}
+
+        async def fake(url, **kwargs):
+            seen.update(kwargs)
+            return SiteVideo(self.path, "一个用来测试的视频", "测试UP", 201.0, "哔哩哔哩")
+
+        with mock.patch.object(links.sites, "resolve", new=fake):
+            res = await links.fetch_video(
+                "https://b23.tv/x",
+                cache_dir=Path(tempfile.gettempdir()),
+                timeout=5,
+                max_mb=40,
+                max_minutes=3,
+                quality="720p",
+                bili_cookies="SESSDATA=abc",
+            )
         self.assertTrue(res.ok)
         self.assertEqual(self.path, res.path)
         self.assertIn("哔哩哔哩", res.note)
         self.assertIn("一个用来测试的视频", res.note)
-        self.assertIn("测试UP", res.note)
-        self.assertIn("3:21", res.note)
-        self.assertEqual(["https://b23.tv/x"], parser.calls)
+        self.assertEqual(40 * 1024 * 1024, seen["max_bytes"])
+        self.assertEqual(180.0, seen["max_seconds"])
+        self.assertEqual("720p", seen["quality"])
+        self.assertEqual("SESSDATA=abc", seen["bili_cookies"])
 
-    async def test_no_video_content(self) -> None:
-        parser = _FakeParser(_FakeResult([]))
-        res = await links.fetch_video_via_parser(parser, "https://b23.tv/x", timeout=5)
+    async def test_link_error_is_reported(self) -> None:
+        async def fake(url, **kwargs):
+            raise http.LinkError("这个链接里没解析出视频")
+
+        with mock.patch.object(links.sites, "resolve", new=fake):
+            res = await links.fetch_video("https://b23.tv/x", cache_dir=Path("."))
         self.assertFalse(res.ok)
         self.assertIsNone(res.path)
         self.assertIn("没解析出视频", res.note)
 
-    async def test_parse_exception_is_reported(self) -> None:
-        parser = _FakeParser(exc=RuntimeError("接口挂了"))
-        res = await links.fetch_video_via_parser(parser, "https://b23.tv/x", timeout=5)
+    async def test_unexpected_error_is_reported(self) -> None:
+        async def fake(url, **kwargs):
+            raise RuntimeError("接口挂了")
+
+        with mock.patch.object(links.sites, "resolve", new=fake):
+            res = await links.fetch_video("https://b23.tv/x", cache_dir=Path("."))
         self.assertFalse(res.ok)
         self.assertIn("链接解析失败", res.note)
         self.assertIn("接口挂了", res.note)
 
-    async def test_parse_timeout_is_reported(self) -> None:
-        parser = _FakeParser(_FakeResult([_FakeContent(self.path)]), delay=0.3)
-        res = await links.fetch_video_via_parser(parser, "https://b23.tv/x", timeout=0.05)
+    async def test_timeout_is_reported(self) -> None:
+        async def fake(url, **kwargs):
+            await asyncio.sleep(0.3)
+            return SiteVideo(self.path, "t", "a", 1.0, "抖音")
+
+        with mock.patch.object(links.sites, "resolve", new=fake):
+            res = await links.fetch_video(
+                "https://b23.tv/x", cache_dir=Path("."), timeout=0.1
+            )
         self.assertFalse(res.ok)
         self.assertIn("超时", res.note)
-
-    async def test_download_timeout_is_reported(self) -> None:
-        parser = _FakeParser(_FakeResult([_FakeContent(self.path, delay=0.3)]))
-        res = await links.fetch_video_via_parser(parser, "https://b23.tv/x", timeout=0.1)
-        self.assertFalse(res.ok)
-        self.assertIn("下载超时", res.note)
-
-    async def test_missing_downloaded_file(self) -> None:
-        parser = _FakeParser(_FakeResult([_FakeContent("/no/such/file.mp4")]))
-        res = await links.fetch_video_via_parser(parser, "https://b23.tv/x", timeout=5)
-        self.assertFalse(res.ok)
-        self.assertIn("不存在", res.note)
-
-    async def test_transcoded_lc_fallback(self) -> None:
-        """解析器发过聊天后可能把原文件转成 _lc.mp4 并删掉原文件。"""
-        base = Path(self.path).with_suffix(".webm")
-        lc = base.with_name(base.stem + "_lc.mp4")
-        lc.write_bytes(b"fake lc")
-        try:
-            parser = _FakeParser(_FakeResult([_FakeContent(str(base))]))
-            res = await links.fetch_video_via_parser(parser, "https://b23.tv/x", timeout=5)
-            self.assertTrue(res.ok)
-            self.assertEqual(str(lc), res.path)
-        finally:
-            lc.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

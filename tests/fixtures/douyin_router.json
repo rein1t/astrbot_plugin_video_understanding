@@ -1,0 +1,32 @@
+{
+ "loaderData": {
+  "video_(id)/page": {
+   "videoInfoRes": {
+    "item_list": [
+     {
+      "desc": "山丘｜李宗盛｜越过山丘🗻才发现无人等候📷\n#山丘 #李宗盛 #吉他弹唱 #无声卡清唱挑战 #越过山丘",
+      "create_time": 1751124838,
+      "author": {
+       "nickname": "吴小川的CornerLive"
+      },
+      "video": {
+       "duration": 319854,
+       "play_addr": {
+        "uri": "v0200fg10000d1g0k5nog65oh4kupk8g",
+        "url_list": [
+         "https://aweme.snssdk.com/aweme/v1/playwm/?line=0&logo_name=aweme_diversion_search&ratio=720p&video_id=v0200fg10000d1g0k5nog65oh4kupk8g"
+        ]
+       },
+       "cover": {
+        "url_list": [
+         "https://example.com/cover.jpg"
+        ]
+       }
+      },
+      "images": null
+     }
+    ]
+   }
+  }
+ }
+}

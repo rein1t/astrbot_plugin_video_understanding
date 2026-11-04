@@ -28,6 +28,11 @@ class ConfSchemaTest(unittest.TestCase):
             "enable_video",
             "enable_link_parse",
             "link_timeout",
+            "link_quality",
+            "link_max_mb",
+            "link_max_minutes",
+            "bili_cookies",
+            "douyin_cookies",
             "auto_inject",
             "quality_tier",
             "select_mode",
@@ -54,7 +59,7 @@ class ConfSchemaTest(unittest.TestCase):
         self.assertEqual(expected, set(self.schema))
 
     def test_finite_values_are_dropdowns(self) -> None:
-        free_text = {"ffmpeg_path"}
+        free_text = {"ffmpeg_path", "bili_cookies", "douyin_cookies"}
         special = {"video_provider_id"}
         for key, spec in self.schema.items():
             with self.subTest(key=key):
@@ -66,7 +71,7 @@ class ConfSchemaTest(unittest.TestCase):
                     self.assertNotIn("options", spec)
                     continue
                 if key in free_text:
-                    self.assertEqual("string", spec.get("type"))
+                    self.assertIn(spec.get("type"), ("string", "text"))
                     self.assertNotIn("options", spec)
                     continue
                 if spec.get("type") == "bool":
