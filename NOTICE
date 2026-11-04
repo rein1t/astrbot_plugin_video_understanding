@@ -1,0 +1,37 @@
+astrbot_plugin_video_understanding — 第三方组件说明
+========================================
+
+本插件包含或移植了以下第三方组件。各组件的许可证仅适用于其自身代码。
+
+1. dsh-see-now
+   ------------
+   来源：https://github.com/SAOS-3624/dsh-see-now
+   Copyright 2026 SAOS-3624
+   License: Apache License, Version 2.0
+
+   本插件把 src/cuts.js 中的 64×36 HSV 网格采样与相邻帧打分、
+   src/pipeline.js 中的切点 / 积分补帧 / 静止兜底 / 去重判定移植为 Python，
+   分别放在 core/cuts.py 与 core/selector.py。
+
+   完整许可证与 NOTICE 见：
+     third_party/see-now/LICENSE
+     third_party/see-now/NOTICE
+
+2. astrbot_plugin_media_reader v1.2.0
+   -----------------------------------
+   作者：QQ Agent 项目组
+   来源：原始分发包（v1.2.0 zip）；原包内未附 LICENSE 文件。
+
+   本插件以其为底座 fork，保留自动注入、read_gif / read_video 工具、
+   宫格拼图、GIF 阅读、ffmpeg 探测与降级链路；视频选帧部分已替换为上述
+   dsh-see-now 的变化分选算法。
+
+   本仓库只注明该底座的来源，不对其代码另作授权声明。二次分发或上架前，
+   请与原作者确认底座代码的授权条件。
+
+   2026-11-04 核查：原始分发包内无 LICENSE / NOTICE / 仓库地址 / 联系方式，
+   GitHub、Gitee、插件市场均未检索到同名公开仓库；逐行比对显示本插件与其
+   Python 代码约 95% 逐字重合（gif_reader.py、grid.py 为 100%）。因此本插件
+   只在自有 Bot 上运行，不公开推送、不上架、不对外分发。
+
+除上述组件各自的许可证外，本仓库未额外声明许可证。

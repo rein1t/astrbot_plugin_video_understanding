@@ -1,0 +1,10 @@
+# 本插件的依赖。AstrBot 首次加载插件时会自动读这个文件并 pip 安装
+# （见 astrbot/core/star/star_manager.py 的 _ensure_plugin_requirements）。
+# 已经被 AstrBot 自带的包满足的依赖不会重复安装。
+
+# 关键：自带一份 ffmpeg 可执行文件，用户不需要自己在 PATH 里装 ffmpeg。
+# imageio-ffmpeg 的 wheel 内含 ffmpeg 静态构建（Windows x64 约 100 MB）。
+imageio-ffmpeg>=0.6.0
+
+# Pillow 是 AstrBot 自带依赖，这里显式声明只是为了版本兜底（已装则跳过）。
+pillow>=9.0.0
