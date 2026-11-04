@@ -26,6 +26,8 @@ class ConfSchemaTest(unittest.TestCase):
         expected = {
             "enable_gif",
             "enable_video",
+            "enable_link_parse",
+            "link_timeout",
             "auto_inject",
             "quality_tier",
             "select_mode",

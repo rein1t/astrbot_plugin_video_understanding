@@ -11,6 +11,19 @@
     "hint": "开启后，收到视频会自动按画面变化分选帧、拼成带时间戳的宫格图给模型看。AstrBot 原生对视频只给模型一个文件路径文本，模型其实看不到画面。",
     "default": true
   },
+  "enable_link_parse": {
+    "description": "B 站 / 抖音链接解析",
+    "type": "bool",
+    "hint": "开启后，消息里出现 B 站/抖音视频链接（b23.tv、bilibili.com、v.douyin.com 等）会交给已安装的「万能解析器」下载到本地，再按同样方式抽帧理解。没装万能解析器时自动跳过，并在回复里说明。",
+    "default": true
+  },
+  "link_timeout": {
+    "description": "链接解析超时（秒）",
+    "type": "string",
+    "options": ["60", "90", "120", "180", "300"],
+    "default": "90",
+    "hint": "从识别链接到视频文件落地的最长等待时间，包含解析和下载。视频越大、网速越慢，需要给得越多。"
+  },
   "auto_inject": {
     "description": "自动注入（无需模型调用工具）",
     "type": "bool",

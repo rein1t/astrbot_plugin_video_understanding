@@ -44,6 +44,7 @@ from astrbot.api.provider import ProviderRequest
 from astrbot.core.agent.message import ImageURLPart, TextPart
 from astrbot.core.config.astrbot_config import AstrBotConfig
 
+from .core import links as links_mod
 from .core import media as media_mod
 from .core import selector
 from .core import vision
@@ -69,6 +70,9 @@ _MAX_CELLS_PER_GRID = 24
 # 自动模式（image_max_edge=0）下我们想要的画布最长边。实测模型在 2048 宽
 # 以上就不再涨 token，再大纯属浪费带宽。
 _AUTO_EDGE_WANT = 2048
+
+# 「万能解析器」的插件名：B 站/抖音链接交给它下载到本地。
+_PARSER_PLUGIN_NAME = "astrbot_plugin_parser"
 
 
 def _effective_frames(want: int, opts: dict, key: str = "cells_per_grid") -> int:
@@ -139,6 +143,8 @@ class VideoUnderstandingPlugin(star.Star):
         self._sem = asyncio.Semaphore(_MAX_CONCURRENCY)
         self._ffmpeg_ready = False
         self._cache: dict[tuple, dict] = {}
+        # 同一条消息可能被 agent 循环多次请求，链接只解析一次，避免重复下载。
+        self._link_cache: dict[str, tuple[list[str], list[str], dict[str, str]]] = {}
         self._edge_limit_cache: int | None = None
         self._edge_limit_key: int | None = None
         self._limit_raised_to = 0
@@ -153,9 +159,10 @@ class VideoUnderstandingPlugin(star.Star):
         initialize() 里唯一允许的写操作就是改一个整数配置（约 5 毫秒）。
         """
         logger.info(
-            "视频理解插件已加载：GIF=%s，视频=%s，自动注入=%s",
+            "视频理解插件已加载：GIF=%s，视频=%s，链接解析=%s，自动注入=%s",
             _cfg_bool(self.config, "enable_gif", True),
             _cfg_bool(self.config, "enable_video", True),
+            _cfg_bool(self.config, "enable_link_parse", True),
             _cfg_bool(self.config, "auto_inject", True),
         )
         # 预热图片压缩上限。AstrBot 是在调用 on_llm_request 钩子「之前」就把
@@ -207,6 +214,8 @@ class VideoUnderstandingPlugin(star.Star):
         return {
             "enable_gif": _cfg_bool(raw, "enable_gif", True),
             "enable_video": _cfg_bool(raw, "enable_video", True),
+            "enable_link_parse": _cfg_bool(raw, "enable_link_parse", True),
+            "link_timeout": _cfg_int(raw, "link_timeout", 90, 30, 600),
             "auto_inject": _cfg_bool(raw, "auto_inject", True),
             "gif_max_frames": _cfg_int(raw, "gif_max_frames", 12, 2, _MAX_FRAMES),
             "gif_grid_columns": _cfg_int(raw, "gif_grid_columns", 0, 0, 6),
@@ -398,7 +407,18 @@ class VideoUnderstandingPlugin(star.Star):
                 for sub in list(getattr(comp, "chain", []) or []):
                     await self._collect_comp(sub, opts, gif_paths, video_paths)
 
-        if not gif_paths and not video_paths:
+        # 1b. B 站/抖音链接：借「万能解析器」把视频落到本地，再走同一条处理链。
+        link_notes: list[str] = []
+        link_descs: dict[str, str] = {}
+        if opts["enable_link_parse"] and opts["enable_video"]:
+            link_paths, link_notes, link_descs = await self._collect_link_videos(
+                event, opts
+            )
+            for path in link_paths:
+                if path not in video_paths:
+                    video_paths.append(path)
+
+        if not gif_paths and not video_paths and not link_notes:
             return
 
         # 2. 并发处理（信号量在 _process_path 里控制并发度）
@@ -406,20 +426,24 @@ class VideoUnderstandingPlugin(star.Star):
         tasks = [self._process_path(p, kind, opts) for kind, p in items]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        notes: list[str] = []
+        notes: list[str] = list(link_notes)
         images: list[bytes] = []
-        for (kind, _), res in zip(items, results):
+        for (kind, path), res in zip(items, results):
             if isinstance(res, Exception):
                 logger.warning("媒体处理异常：%s", res)
                 continue
             pngs = list(res.get("pngs") or ([] if not res.get("png") else [res["png"]]))
+            base_note = res.get("note") or ""
+            desc = link_descs.get(path)
+            if desc:
+                base_note = desc + "\n" + base_note
             # 配了「视频理解模型」时，先让它看宫格图生成分析文字；成功就不塞图，
             # 主模型不需要支持视觉也能回答。失败则回退到底座原来的直接塞图。
             if kind == "video" and opts["video_provider_id"] and res.get("ok") and pngs:
                 analysis = await self._analyze_video(res, opts, req.prompt or "")
                 if analysis:
                     notes.append(
-                        res["note"]
+                        base_note
                         + "\n\n<video_analysis>\n"
                         + analysis
                         + "\n</video_analysis>"
@@ -431,12 +455,12 @@ class VideoUnderstandingPlugin(star.Star):
                     )
                     continue
                 notes.append(
-                    res["note"]
+                    base_note
                     + "\n（视频理解模型没有返回内容，已回退为直接看图。）"
                 )
                 images.extend(pngs)
                 continue
-            notes.append(res["note"])
+            notes.append(base_note)
             images.extend(pngs)
 
         # 3. GIF 原图要从 image_urls 里摘掉，否则模型会同时看到
@@ -478,11 +502,12 @@ class VideoUnderstandingPlugin(star.Star):
                 )
             )
         logger.info(
-            "视频理解：注入 %d 张图、%d 段说明（GIF %d 个，视频 %d 个）",
+            "视频理解：注入 %d 张图、%d 段说明（GIF %d 个，视频 %d 个，链接 %d 个）",
             len(images),
             len(notes),
             len(gif_paths),
             len(video_paths),
+            len(link_descs),
         )
 
     async def _collect_comp(
@@ -511,6 +536,128 @@ class VideoUnderstandingPlugin(star.Star):
                     video_paths.append(path)
         except Exception as exc:  # noqa: BLE001
             logger.debug("解析媒体组件失败：%s", exc)
+
+    # ------------------------------------------------------------------
+    # B 站 / 抖音链接（借「万能解析器」下载到本地，再走视频理解）
+    # ------------------------------------------------------------------
+    def _parser_plugin(self):
+        """找已加载的「万能解析器」插件实例；没装 / 不可用返回 None。"""
+        meta = None
+        try:
+            getter = getattr(self.context, "get_registered_star", None)
+            if callable(getter):
+                meta = getter(_PARSER_PLUGIN_NAME)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("视频理解：get_registered_star 失败：%s", exc)
+        if meta is None:
+            try:
+                stars = self.context.get_all_stars()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("视频理解：读取插件注册表失败：%s", exc)
+                stars = None
+            for cand in stars or []:
+                name = (getattr(cand, "name", "") or "") or (
+                    getattr(cand, "root_dir_name", "") or ""
+                )
+                if name == _PARSER_PLUGIN_NAME:
+                    meta = cand
+                    break
+        if meta is None:
+            logger.debug("视频理解：没有安装「万能解析器」（%s）", _PARSER_PLUGIN_NAME)
+            return None
+        inst = getattr(meta, "star_cls", None)
+        if inst is not None and hasattr(inst, "parse_url"):
+            return inst
+        logger.warning("视频理解：找到万能解析器，但拿不到可用的插件实例")
+        return None
+
+    @staticmethod
+    def _message_texts(event: AstrMessageEvent) -> list[str]:
+        """当前消息文本 + 引用消息里的文本，用来找视频链接。"""
+        texts: list[str] = []
+        msg = (getattr(event, "message_str", "") or "").strip()
+        if msg:
+            texts.append(msg)
+        chain = list(
+            getattr(getattr(event, "message_obj", None), "message", []) or []
+        )
+        for comp in chain:
+            if not isinstance(comp, Reply):
+                continue
+            for sub in list(getattr(comp, "chain", []) or []):
+                text = getattr(sub, "text", None)
+                if isinstance(text, str) and text.strip():
+                    texts.append(text)
+        return texts
+
+    @staticmethod
+    def _event_key(event: AstrMessageEvent) -> str:
+        """同一条消息的唯一标识，用来给链接解析去重。"""
+        try:
+            return "%s:%s" % (
+                getattr(event, "unified_msg_origin", "") or "",
+                getattr(getattr(event, "message_obj", None), "message_id", "") or "",
+            )
+        except Exception:  # noqa: BLE001
+            return ""
+
+    async def _collect_link_videos(
+        self, event: AstrMessageEvent, opts: dict
+    ) -> tuple[list[str], list[str], dict[str, str]]:
+        """把消息里的 B 站/抖音链接解析成本地视频（最多前 2 条）。
+
+        返回 (本地路径列表, 失败说明列表, 路径 -> 说明)。解析器自己的消息
+        处理器通常已经下载并缓存过同一个视频，这里再调 parse_url 会直接
+        命中缓存，不会重复下载。agent 循环可能对同一条消息多次调用这个
+        钩子，按 event 去重，避免第二次又去网络解析。
+        """
+        key = self._event_key(event)
+
+        def remember(
+            value: tuple[list[str], list[str], dict[str, str]]
+        ) -> tuple[list[str], list[str], dict[str, str]]:
+            if key:
+                if len(self._link_cache) >= 64:
+                    self._link_cache.clear()
+                self._link_cache[key] = value
+            return value
+
+        if key and key in self._link_cache:
+            return self._link_cache[key]
+
+        urls = links_mod.extract_links(*self._message_texts(event))[:2]
+        if not urls:
+            return remember(([], [], {}))
+        parser = self._parser_plugin()
+        if parser is None:
+            return remember(
+                (
+                    [],
+                    [
+                        "[链接] 检测到视频链接，但没有找到「万能解析器」"
+                        "（%s），无法下载。" % _PARSER_PLUGIN_NAME
+                    ],
+                    {},
+                )
+            )
+        timeout = float(opts["link_timeout"])
+        results = await asyncio.gather(
+            *[links_mod.fetch_video_via_parser(parser, url, timeout) for url in urls]
+        )
+        paths: list[str] = []
+        notes: list[str] = []
+        descs: dict[str, str] = {}
+        for url, res in zip(urls, results):
+            if res.ok and res.path:
+                if res.path in descs:
+                    continue
+                descs[res.path] = res.note
+                paths.append(res.path)
+                logger.info("视频理解：链接已解析 %s -> %s", url, res.path)
+            else:
+                notes.append("[链接 %s] %s" % (url, res.note))
+                logger.warning("视频理解：链接解析失败 %s：%s", url, res.note)
+        return remember((paths, notes, descs))
 
     # ------------------------------------------------------------------
     # 视频理解模型（可选）
@@ -596,7 +743,9 @@ class VideoUnderstandingPlugin(star.Star):
         工具会返回视频的时长、分辨率、编码，以及一张按时间顺序排列的分镜宫格图。
 
         Args:
-            path(string): 视频文件的本地绝对路径，或 http/https 链接。
+            path(string): 视频文件的本地绝对路径；或 B 站/抖音链接（https://b23.tv/…、
+                https://www.bilibili.com/video/…、https://v.douyin.com/…），这类链接会
+                交给「万能解析器」下载成本地文件；也可以是其他 http/https 视频直链。
             max_frames(number): 最多抽几帧，0 表示用插件配置的默认值（通常 12）。范围 2~48。
         """
         opts = self._opts()
@@ -677,6 +826,20 @@ class VideoUnderstandingPlugin(star.Star):
             return None
         p = path.strip()
         if p.startswith(("http://", "https://")):
+            if links_mod.is_media_link(p):
+                parser = self._parser_plugin()
+                if parser is None:
+                    logger.warning(
+                        "视频理解：%s 需要「万能解析器」，但没找到该插件", p
+                    )
+                    return None
+                fetched = await links_mod.fetch_video_via_parser(
+                    parser, p, self._opts()["link_timeout"]
+                )
+                if not fetched.ok:
+                    logger.warning("视频理解：链接下载失败 %s：%s", p, fetched.note)
+                    return None
+                return fetched.path
             try:
                 from astrbot.core.utils.media_utils import MediaResolver
 
@@ -755,6 +918,15 @@ class VideoUnderstandingPlugin(star.Star):
             "时长上限 %d 秒，单条超时 %d 秒；超时长退化为等距抽帧（最多 12 帧，注明仅抽帧）"
             % (opts["video_max_duration_sec"], opts["video_timeout_sec"]),
             "自动注入：" + ("开" if opts["auto_inject"] else "关"),
+            "链接解析：" + (
+                "关"
+                if not opts["enable_link_parse"]
+                else (
+                    "开（万能解析器已就绪，超时 %d 秒）" % opts["link_timeout"]
+                    if self._parser_plugin()
+                    else "开（❌ 没找到万能解析器 astrbot_plugin_parser）"
+                )
+            ),
             "最多发 %d 张宫格图，每张最长边 %s"
             % (
                 opts["max_images"],

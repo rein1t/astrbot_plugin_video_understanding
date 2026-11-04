@@ -70,6 +70,22 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 再把文字交给主模型回答；主模型因此不需要支持图片。专用模型调用失败、超时或
 没返回内容时，自动回退为直接塞图，不阻断本次回答。GIF 不受这个选项影响。
 
+### 6. B 站 / 抖音链接
+
+消息里带 B 站或抖音链接时（`b23.tv`、`bilibili.com`、`v.douyin.com`、`iesdouyin.com`），
+插件先借用已安装的「万能解析器」（`astrbot_plugin_parser`）把视频下载到本地，再走同一条
+抽帧 / 宫格 / 注入链路：
+
+- 正文里直接发链接（群里要带唤醒前缀，如 `鱼 https://b23.tv/…`；私聊直接发）；
+- 引用一条消息后再发链接（引用里的链接也算）；
+- 模型用 `read_video` 工具读链接（B 站/抖音页面，或其他 http/https 视频直链）。
+
+同一条消息最多处理 2 个链接。解析器没装、链接不支持、下载超时或链接里没有视频时，
+只在说明里写一句原因，不影响正常聊天。`link_timeout` 是解析 + 下载的总预算。
+
+「万能解析器」是可选依赖：不装时其余功能照常，只是链接不会被下载。它自己会先把视频
+发到聊天里，插件随后读到同一个缓存文件，因此通常不会下载两次。
+
 ## 算法
 
 1. 用 ffmpeg 以 `decode_fps` 解码，缩到打分尺寸（low 256×144 / medium 320×180 / high 480×270），
@@ -105,6 +121,8 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 | --- | --- | --- |
 | `enable_gif` | `true` | GIF 阅读总开关 |
 | `enable_video` | `true` | 视频阅读总开关 |
+| `enable_link_parse` | `true` | B 站/抖音链接解析（依赖万能解析器，没装自动跳过） |
+| `link_timeout` | `"90"` | 链接解析 + 下载的总超时（秒），下拉 60/90/120/180/300 |
 | `auto_inject` | `true` | 自动注入；关掉后只能靠模型调工具 |
 | `raise_image_compress_limit` | `true` | 加载时把 AstrBot 图片压缩上限抬到 2048 |
 | `show_labels` | `true` | 宫格上标 `t=1.5s` 时间戳 |
@@ -182,13 +200,21 @@ AstrBot 面板直接渲染下拉，不需要手打数字。只有 `ffmpeg_path` 
 手动拷贝不会触发 AstrBot 的依赖自动安装；`imageio-ffmpeg` 是懒加载的，不装也能 import，
 但视频抽帧会降级。
 
+### 可选：装「万能解析器」
+
+想让插件直接看 B 站/抖音链接，需要另装 `astrbot_plugin_parser`（万能解析器，作者
+Zhalslar，从 AstrBot 插件市场安装）。装好后不用改本插件配置；`/mrstatus` 里会显示
+`链接解析：开（万能解析器已就绪，超时 90 秒）`。没装时显示 `❌ 没找到万能解析器`，
+其余功能不受影响。
+
 ### 装完自检
 
 ```text
 /mrstatus
 ```
 
-确认 `ffmpeg：` 后面是真实路径，且精度档位/选帧模式符合预期。
+确认 `ffmpeg：` 后面是真实路径，且精度档位/选帧模式符合预期；要用链接解析的，
+再看一眼 `链接解析：` 那行是不是「万能解析器已就绪」。
 
 ## 本机验收
 
@@ -202,7 +228,7 @@ python -m unittest discover -s tests -p "test*.py"
 
 `make_bench.py` 生成 15s 五段硬切、20s 静止屏幕、20s 一镜到底、60s 硬切循环四段；
 `bench_local.py` 对前三段跑 low / medium / high 三档，再单独测 60s 视频的三档。
-回归共 **48 项**，约 0.1s（2026-11-04：`Ran 48 tests in 0.110s / OK`）。
+回归共 **62 项**，约 0.6s（2026-11-04：`Ran 62 tests in 0.610s / OK`）。
 
 本机（Windows 10，Python 3.10.9，ffmpeg 2023-03-02 build）2026-11-04 三次复跑，
 表中为中位数：
@@ -265,6 +291,9 @@ AstrBot 4.29.4 + Python 3.12，low 档默认参数，2026-11-04 实测：
 | 宫格拼图失败 | 退回附首帧 |
 | 文件读不出来 / 超过 32 MB | 明确告诉模型「读不出来」 |
 | 配置写成脏值 | 自动退回默认值并钳制到合法区间 |
+| 链接解析：没装万能解析器 | 跳过链接，说明里注一句「没有找到万能解析器」 |
+| 链接解析：平台不支持 / 解析失败 | 只回一句失败原因，正常聊天不受影响 |
+| 链接解析：下载超时 | 放弃本轮，下载任务继续跑；下一轮通常能命中缓存 |
 
 ## 性能与限制
 
@@ -316,6 +345,7 @@ astrbot_plugin_video_understanding/
 │   ├── media.py            纯计算层：describe_gif / describe_video / compose_grids
 │   ├── vision.py           视频理解模型调用：提示词、临时图、清理
 │   ├── gif_reader.py       GIF 纯字节解析 + Pillow 抽帧
+│   ├── links.py            B 站/抖音链接识别 + 调万能解析器下载
 │   └── ffmpeg_path.py      ffmpeg 探测 + 调用 + 元信息解析
 ├── tests/
 │   ├── make_bench.py       生成硬切 / 一镜到底 / 静止 / 60s 基准视频
@@ -323,6 +353,7 @@ astrbot_plugin_video_understanding/
 │   ├── test_cuts.py        网格/HSV/打分单测
 │   ├── test_selector.py    选帧规则单测
 │   ├── test_vision.py      视频理解模型调用层单测
+│   ├── test_links.py       链接识别 + 解析器调用单测
 │   ├── test_config.py      配置表下拉/默认值校验
 │   └── _stub.py            脱离 AstrBot 的 import 桩
 ├── third_party/see-now/    Apache-2.0 LICENSE + NOTICE
