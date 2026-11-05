@@ -265,8 +265,8 @@ class VideoUnderstandingPlugin(star.Star):
         asr_mode = choice("asr_mode", "missing_only", ("off", "missing_only", "always"))
         asr_provider = choice(
             "asr_provider",
-            "fastest",
-            ("fastest", "cheapest", "astrbot", "bcut"),
+            "cheapest",
+            ("cheapest", "fastest", "astrbot", "bcut"),
         )
         return {
             "enable_video": _cfg_bool(raw, "enable_video", True),
@@ -421,7 +421,7 @@ class VideoUnderstandingPlugin(star.Star):
         if provider == "cheapest":
             # BCut 免 key -> 内置 STT 可能走付费云。
             return ["bcut", "astrbot"]
-        # fastest（默认）：内置 STT 已在进程内 -> BCut 要上传+轮询。
+        # fastest：内置 STT 已在进程内 -> BCut 要上传+轮询。
         return ["astrbot", "bcut"]
 
     async def _bili_subtitle(

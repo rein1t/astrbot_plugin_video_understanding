@@ -142,6 +142,10 @@ class ConfSchemaTest(unittest.TestCase):
         expected = {
             "link_timeout": (10, 600, 10, 90),
             "link_max_mb": (10, 500, 10, 80),
+            "link_max_minutes": (1, 60, 1, 10),
+            "asr_max_minutes": (1, 60, 1, 10),
+            "transcript_max_chars": (500, 10000, 500, 2000),
+            "desc_max_chars": (50, 2000, 50, 400),
             "video_sec_per_frame": (1, 30, 1, 4),
         }
         for key, (lo, hi, step, default) in expected.items():
@@ -172,15 +176,9 @@ class ConfSchemaTest(unittest.TestCase):
             ),
             "asr_mode": (["off", "missing_only", "always"], "missing_only"),
             "asr_provider": (
-                ["fastest", "cheapest", "astrbot", "bcut"],
-                "fastest",
+                ["cheapest", "fastest", "astrbot", "bcut"],
+                "cheapest",
             ),
-            "asr_max_minutes": (["3", "5", "10", "20", "30"], "10"),
-            "transcript_max_chars": (
-                ["1000", "2000", "4000", "8000"],
-                "2000",
-            ),
-            "desc_max_chars": (["200", "400", "800"], "400"),
         }
         for key, (options, default) in expected.items():
             with self.subTest(key=key):

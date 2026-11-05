@@ -144,9 +144,9 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 
 `asr_provider` 决定走谁：
 
-- `fastest`（默认）：内置 STT → 必剪。内置 STT 在进程内最快；必剪要五步上传+
-  轮询，通常最慢；
-- `cheapest`：必剪 → 内置 STT。必剪免 key；内置 STT 可能走付费云，所以放最后；
+- `cheapest`（默认）：必剪 → 内置 STT。必剪免 key；内置 STT 可能走付费云，所以
+  放最后；
+- `fastest`：内置 STT → 必剪。内置 STT 在进程内最快；必剪要五步上传+轮询；
 - `astrbot` / `bcut`：只走那一条，失败就跳过转写。
 
 内置 STT 在 AstrBot 面板里配置；如果面板里配的是本地 STT provider（本地 Whisper /
@@ -232,7 +232,7 @@ B 站接口偶发空轨时会重试最多 3 次；仍为空则记一行「没有
 | `link_timeout` | `90` | 链接解析 + 下载的总超时（秒），滑条 10–600，步长 10 |
 | `link_quality` | `"480p"` | 期望清晰度；B 站匿名一般最高 480P |
 | `link_max_mb` | `80` | 单条链接视频大小上限（MB），滑条 10–500，步长 10 |
-| `link_max_minutes` | `"10"` | 单条链接视频时长上限（分钟），下拉 1/3/5/10/20/30 |
+| `link_max_minutes` | `10` | 单条链接视频时长上限（分钟），滑条 1–60，步长 1 |
 | `bili_cookies` | `""` | B 站 cookie（`SESSDATA=…`，只贴值也会自动补前缀），留空匿名 480P、也取不到字幕 |
 | `douyin_cookies` | `""` | 抖音 cookie，一般留空（插件会自动领 ttwid） |
 
@@ -268,13 +268,13 @@ B 站接口偶发空轨时会重试最多 3 次；仍为空则记一行「没有
 | --- | --- | --- |
 | `bili_text_mode` | `meta_subtitle` | `off` / `meta` / `meta_subtitle`；后两者注入 B 站标题/UP/时长/简介，`meta_subtitle` 再取字幕 |
 | `asr_mode` | `missing_only` | `off` / `missing_only` / `always`；`missing_only` 只在没有字幕时转写 |
-| `asr_provider` | `fastest` | `fastest` / `cheapest` / `astrbot` / `bcut`；两条链见上 |
-| `asr_max_minutes` | `"10"` | 3 / 5 / 10 / 20 / 30 分钟；只转写前 N 分钟 |
-| `transcript_max_chars` | `"2000"` | 1000 / 2000 / 4000 / 8000 字；字幕和转写共用预算 |
-| `desc_max_chars` | `"400"` | 200 / 400 / 800 字；B 站简介截断长度 |
+| `asr_provider` | `cheapest` | `cheapest` / `fastest` / `astrbot` / `bcut`；两条链见上 |
+| `asr_max_minutes` | `10` | 滑条 1–60 分钟，步长 1；只转写前 N 分钟 |
+| `transcript_max_chars` | `2000` | 滑条 500–10000 字，步长 500；字幕和转写共用预算 |
+| `desc_max_chars` | `400` | 滑条 50–2000 字，步长 50；B 站简介截断长度 |
 
-字幕需要 `bili_cookies` 里有 `SESSDATA`。ASR 默认 `fastest`（内置 STT → 必剪）；
-`cheapest` 是必剪 → 内置 STT。缓存目录 `transcripts/`，按 `bvid+分P` 或文件
+字幕需要 `bili_cookies` 里有 `SESSDATA`。ASR 默认 `cheapest`（必剪 → 内置 STT）；
+`fastest` 是内置 STT → 必剪。缓存目录 `transcripts/`，按 `bvid+分P` 或文件
 `路径+大小+mtime` 区分，7 天清理。
 
 ### 高级（advanced）
