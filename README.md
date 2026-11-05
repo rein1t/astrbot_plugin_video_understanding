@@ -1,7 +1,5 @@
 # 视频理解
 
-> 插件 ID：`astrbot_plugin_video_understanding`
-
 让 Bot 真的**看懂**视频。
 
 AstrBot 原生对视频只把一段文字 `[Video Attachment: name x.mp4, path ...]` 塞给模型，
