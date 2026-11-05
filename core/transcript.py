@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -31,6 +32,8 @@ import httpx
 
 from . import bili, http
 from .site_types import SiteVideo
+
+logger = logging.getLogger(__name__)
 
 # 字幕 / 转写缓存的目录名与保留天数（与 link_cache 同级）。
 CACHE_DIR_NAME = "transcripts"
@@ -284,6 +287,41 @@ def _track_url(track: dict) -> str:
     return urljoin(_REFERER, url) if url else ""
 
 
+def normalize_cookie_text(text: str) -> str:
+    """允许只粘贴 SESSDATA 的值：没有 ``=`` / ``;`` 时自动补键名。"""
+    value = (text or "").strip()
+    if value and "=" not in value and ";" not in value and len(value) >= 20:
+        return "SESSDATA=" + value
+    return value
+
+
+def cues_fit_duration(
+    site: SiteVideo,
+    cues: list[Cue],
+    *,
+    ratio: float = 1.5,
+    slack: float = 30.0,
+) -> bool:
+    """字幕时间轴是否与视频时长匹配。
+
+    实测（2026-11-05）：B 站 player/v2 偶发串轨，107 秒的视频返回了另一条
+    1225 秒的手机评测字幕。只用 URL/轨道名看不出来，按末尾时间点能识别。
+    """
+    if not cues:
+        return True
+    try:
+        duration = float(site.duration or 0)
+    except (TypeError, ValueError):
+        return True
+    if duration <= 0:
+        return True
+    try:
+        end = max(float(c.end) for c in cues)
+    except (TypeError, ValueError):
+        return True
+    return end <= duration * ratio + slack
+
+
 def _subtitle_cues(body: list) -> list[Cue]:
     cues: list[Cue] = []
     for row in body or []:
@@ -301,7 +339,7 @@ def _subtitle_cues(body: list) -> list[Cue]:
     return cues
 
 
-async def fetch_bili_subtitle(
+async def _fetch_bili_subtitle_once(
     site: SiteVideo,
     cookies_text: str,
     *,
@@ -312,7 +350,7 @@ async def fetch_bili_subtitle(
     实测：不带 SESSDATA 时 player/v2 也返回 code 0，但 subtitles 恒为空，
     所以这里先看 cookie，省一次无意义的网络请求。
     """
-    cookies = http.parse_cookies(cookies_text)
+    cookies = http.parse_cookies(normalize_cookie_text(cookies_text))
     if not cookies.get("SESSDATA"):
         return None
     if not site.cid:
@@ -372,6 +410,36 @@ async def fetch_bili_subtitle(
         ai = bool(track.get("ai_type")) or lang.lower().startswith("ai-")
         text = "\n".join(c.text for c in cues)
         return SubtitleResult(text=text, lang=lang, cues=cues, ai=ai)
+
+
+async def fetch_bili_subtitle(
+    site: SiteVideo,
+    cookies_text: str,
+    *,
+    timeout: float = 15.0,
+) -> SubtitleResult | None:
+    """取 B 站字幕，并丢弃与视频时长明显不符的串轨。
+
+    实测（2026-11-05）：player/v2 偶发把另一个视频的字幕轨返回过来，
+    107 秒的视频拿到 1225 秒的手机评测字幕。重试通常能恢复；三次仍
+    不符就放弃，让上层回退 ASR。
+    """
+    for attempt in range(3):
+        result = await _fetch_bili_subtitle_once(
+            site, cookies_text, timeout=timeout
+        )
+        if result is None:
+            return None
+        if cues_fit_duration(site, result.cues):
+            return result
+        logger.info(
+            "视频理解：字幕时长与视频不符（疑似串轨），重试 %d/3",
+            attempt + 1,
+        )
+        if attempt < 2:
+            await asyncio.sleep(0.4 * (attempt + 1))
+    logger.info("视频理解：字幕连续 3 次与视频时长不符，丢弃")
+    return None
 
 
 # ----------------------------------------------------------------------

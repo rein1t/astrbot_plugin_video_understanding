@@ -473,13 +473,12 @@ class VideoUnderstandingPlugin(star.Star):
                 cues=cues,
                 ai=bool(cached.get("ai")),
             )
-        if not transcript_mod.http.parse_cookies(opts["bili_cookies"]).get("SESSDATA"):
+        cookie_text = transcript_mod.normalize_cookie_text(opts["bili_cookies"])
+        if not transcript_mod.http.parse_cookies(cookie_text).get("SESSDATA"):
             logger.debug("视频理解：未配置 bili_cookies 的 SESSDATA，跳过 B 站字幕")
             return None
         try:
-            result = await transcript_mod.fetch_bili_subtitle(
-                site, opts["bili_cookies"]
-            )
+            result = await transcript_mod.fetch_bili_subtitle(site, cookie_text)
         except transcript_mod.TranscriptError as exc:
             logger.info("视频理解：B 站字幕获取失败：%s", exc)
             return None

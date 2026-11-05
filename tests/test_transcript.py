@@ -80,6 +80,27 @@ class FormatTest(unittest.TestCase):
         site = SiteVideo("a.mp4", "", "UP", 1, "哔哩哔哩")
         self.assertEqual("", transcript.format_bili_info(site))
 
+    def test_normalize_cookie_text(self) -> None:
+        raw = "a" * 222
+        self.assertEqual("SESSDATA=" + raw, transcript.normalize_cookie_text(raw))
+        full = "SESSDATA=x; bili_jct=y"
+        self.assertEqual(full, transcript.normalize_cookie_text(full))
+        self.assertEqual("", transcript.normalize_cookie_text(""))
+
+    def test_cues_fit_duration(self) -> None:
+        site = SiteVideo("a.mp4", "t", "u", 107, "哔哩哔哩")
+        self.assertTrue(
+            transcript.cues_fit_duration(site, [_cue(0, 105.7, "正常")])
+        )
+        # 串轨：107 秒的视频拿到了 1225 秒的字幕
+        self.assertFalse(
+            transcript.cues_fit_duration(site, [_cue(0, 1225.8, "串轨")])
+        )
+        no_duration = SiteVideo("a.mp4", "t", "u", 0, "哔哩哔哩")
+        self.assertTrue(
+            transcript.cues_fit_duration(no_duration, [_cue(0, 9999, "未知时长")])
+        )
+
 
 class CacheTest(unittest.TestCase):
     def test_roundtrip_and_expiry(self) -> None:
@@ -286,6 +307,25 @@ class SubtitleTest(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual("重试成功", result.text)
         self.assertEqual(2, len(calls))
+
+    def test_discards_subtitle_whose_timeline_exceeds_duration(self) -> None:
+        site = SiteVideo("a.mp4", "t", "u", 107, "哔哩哔哩")
+        wrong = transcript.SubtitleResult(
+            text="手机评测", lang="ai-zh", cues=[_cue(0, 1225.8, "手机评测")], ai=True
+        )
+        good = transcript.SubtitleResult(
+            text="正确字幕", lang="ai-zh", cues=[_cue(0, 105.7, "正确字幕")], ai=True
+        )
+        once = mock.AsyncMock(side_effect=[wrong, good])
+        sleep = mock.AsyncMock()
+        with mock.patch.object(transcript, "_fetch_bili_subtitle_once", new=once), \
+                mock.patch.object(transcript.asyncio, "sleep", new=sleep):
+            result = asyncio.run(
+                transcript.fetch_bili_subtitle(site, "SESSDATA=abc")
+            )
+        self.assertIs(result, good)
+        self.assertEqual(2, once.await_count)
+        self.assertEqual(1, sleep.await_count)
 
 
 class SegmentTest(unittest.TestCase):
