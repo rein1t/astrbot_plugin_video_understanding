@@ -65,6 +65,19 @@ class HelpersTest(unittest.TestCase):
             douyin._douyin_title("正文#话题#另一个 @某人", VID),
         )
         self.assertEqual(
+            "正文",
+            douyin._douyin_title("#话题，正文", VID),
+        )
+        self.assertEqual(
+            "C#语言",
+            douyin._douyin_title("C#语言", VID),
+        )
+        self.assertTrue(
+            douyin._douyin_title(
+                "#，2026抖音算法完整版解析｜做号必看 吃透直接起飞", VID
+            ).startswith("2026抖音")
+        )
+        self.assertEqual(
             "抖音视频 " + VID,
             douyin._douyin_title("#话题 @某人", VID),
         )

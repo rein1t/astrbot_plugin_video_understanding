@@ -196,7 +196,11 @@ def format_site_info(site: SiteVideo, max_desc: int = 400) -> str:
         lines.append("时长：%s" % fmt_ts(site.duration))
     if is_bili and site.pages and site.pages > 1:
         lines.append("分P：第 %d/%d P" % (site.page, site.pages))
-    lines.append("%s：%s" % (desc_label, desc or ("（无%s）" % desc_label)))
+    body = desc
+    # 抖音的「标题」本来就从文案首行来，正文再带一遍会白占上下文。
+    if not is_bili and title and body.startswith(title):
+        body = body[len(title):].lstrip(" \n")
+    lines.append("%s：%s" % (desc_label, body or ("（无%s）" % desc_label)))
     return "\n".join(lines)
 
 

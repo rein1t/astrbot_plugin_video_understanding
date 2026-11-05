@@ -33,8 +33,10 @@ _UA = (
 )
 
 _ROUTER_RE = re.compile(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", re.S)
-_HASHTAG_RE = re.compile(r"[#＃][^\s#＃@]+")
-_MENTION_RE = re.compile(r"@[\w.+\-]+")
+_HASHTAG_RE = re.compile(
+    r"(?<![A-Za-z0-9])[#＃](?![\s#＃@])[^\s#＃@，。！？、,.!?;；:：]+"
+)
+_MENTION_RE = re.compile(r"(?<![A-Za-z0-9])@[\w.+\-]+")
 _SHORT_HOSTS = ("v.douyin.com", "jx.douyin.com")
 _ID_PATTERNS = (
     re.compile(r"iesdouyin\.com/share/(?:slides|video|note)/(\d+)"),
@@ -149,6 +151,8 @@ def _douyin_title(desc: str, vid: str) -> str:
         text = _HASHTAG_RE.sub(" ", line)
         text = _MENTION_RE.sub(" ", text)
         text = re.sub(r"\s+", " ", text).strip()
+        # 以 # 开头但后面紧跟标点的，多半是正文不是话题（如「#，2026…」）。
+        text = text.lstrip("#＃").lstrip("，。！？、,.!?;；:：").strip()
         if text:
             return text[:80]
     return "抖音视频 %s" % vid

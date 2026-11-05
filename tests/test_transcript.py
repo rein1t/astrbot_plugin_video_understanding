@@ -90,7 +90,8 @@ class FormatTest(unittest.TestCase):
         self.assertIn("标题：标题", out)
         self.assertIn("作者：作者", out)
         self.assertIn("时长：01:24", out)
-        self.assertIn("文案：标题 #话题 @某人", out)
+        self.assertIn("文案：#话题 @某人", out)
+        self.assertNotIn("文案：标题 #话题", out)
         self.assertNotIn("UP主", out)
         self.assertNotIn("分P", out)
 
