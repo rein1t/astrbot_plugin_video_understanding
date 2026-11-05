@@ -711,10 +711,7 @@ class VideoUnderstandingPlugin(star.Star):
             return
         # 只看本条消息自身（不展开引用链）：避免 Bot 回复里带了引用原文时
         # 又把同一条链接下一遍、发一遍视频。
-        texts = [getattr(event, "message_str", "") or ""]
-        for comp in list(getattr(event.message_obj, "message", []) or []):
-            if not isinstance(comp, Reply):
-                texts.extend(_component_texts(comp))
+        texts = self._current_message_texts(event)
         urls = [
             u
             for u in links_mod.extract_links(*texts)[:2]
@@ -756,8 +753,14 @@ class VideoUnderstandingPlugin(star.Star):
         link_notes: list[str] = []
         link_descs: dict[str, str] = {}
         if opts["enable_video"] and self._session_link_enabled(event):
+            # 引用消息里的链接只用来理解画面，不再转发一次视频：
+            # 否则「引用刚发过的 B 站卡片」会在群里再冒出一条解析结果。
+            # 只有本条消息自己带链接时才允许发送。
+            current_urls = links_mod.extract_links(
+                *self._current_message_texts(event)
+            )
             link_paths, link_notes, link_descs = await self._collect_link_videos(
-                event, opts
+                event, opts, send_video=bool(current_urls)
             )
             for path in link_paths:
                 if path not in video_paths:
@@ -935,26 +938,36 @@ class VideoUnderstandingPlugin(star.Star):
         self._save_session_links()
 
     @staticmethod
-    def _message_texts(event: AstrMessageEvent) -> list[str]:
-        """当前消息文本 + 引用消息里的文本，用来找视频链接。"""
+    def _current_message_texts(event: AstrMessageEvent) -> list[str]:
+        """只取本条消息自身（不展开引用链），用来判断链接是不是用户刚发的。"""
         texts: list[str] = []
         msg = getattr(event, "message_str", "") or ""
         if msg.strip():
             texts.append(msg)
+        for comp in list(
+            getattr(getattr(event, "message_obj", None), "message", []) or []
+        ):
+            if not isinstance(comp, Reply):
+                texts.extend(_component_texts(comp))
+        return texts
+
+    @classmethod
+    def _message_texts(cls, event: AstrMessageEvent) -> list[str]:
+        """当前消息文本 + 引用消息里的文本，用来找视频链接。"""
+        texts = cls._current_message_texts(event)
         chain = list(
             getattr(getattr(event, "message_obj", None), "message", []) or []
         )
         for comp in chain:
-            if isinstance(comp, Reply):
-                # 引用消息：纯文本在 message_str / chain 的文本段里，
-                # QQ 分享卡片则是 Json（链接藏在卡片字段里，如 qqdocurl）。
-                quoted = getattr(comp, "message_str", "") or ""
-                if quoted.strip():
-                    texts.append(quoted)
-                for sub in list(getattr(comp, "chain", []) or []):
-                    texts.extend(_component_texts(sub))
-            else:
-                texts.extend(_component_texts(comp))
+            if not isinstance(comp, Reply):
+                continue
+            # 引用消息：纯文本在 message_str / chain 的文本段里，
+            # QQ 分享卡片则是 Json（链接藏在卡片字段里，如 qqdocurl）。
+            quoted = getattr(comp, "message_str", "") or ""
+            if quoted.strip():
+                texts.append(quoted)
+            for sub in list(getattr(comp, "chain", []) or []):
+                texts.extend(_component_texts(sub))
         return texts
 
     @staticmethod
@@ -969,7 +982,11 @@ class VideoUnderstandingPlugin(star.Star):
             return ""
 
     async def _collect_link_videos(
-        self, event: AstrMessageEvent, opts: dict
+        self,
+        event: AstrMessageEvent,
+        opts: dict,
+        *,
+        send_video: bool = True,
     ) -> tuple[list[str], list[str], dict[str, str]]:
         """把消息里的 B 站/抖音链接解析成本地视频（最多前 2 条）。
 
@@ -988,17 +1005,23 @@ class VideoUnderstandingPlugin(star.Star):
             # 保证只下载一次、只发一次。
             task = self._link_tasks.get(key)
             if task is None:
-                task = asyncio.create_task(self._parse_links(event, opts))
+                task = asyncio.create_task(
+                    self._parse_links(event, opts, send_video=send_video)
+                )
                 self._link_tasks[key] = task
             try:
                 return await task
             finally:
                 if self._link_tasks.get(key) is task:
                     self._link_tasks.pop(key, None)
-        return await self._parse_links(event, opts)
+        return await self._parse_links(event, opts, send_video=send_video)
 
     async def _parse_links(
-        self, event: AstrMessageEvent, opts: dict
+        self,
+        event: AstrMessageEvent,
+        opts: dict,
+        *,
+        send_video: bool = True,
     ) -> tuple[list[str], list[str], dict[str, str]]:
         """真正去网络解析链接并下载；结果按 event 缓存，视频只发一次。"""
         key = self._event_key(event)
@@ -1056,9 +1079,16 @@ class VideoUnderstandingPlugin(star.Star):
                 logger.warning("视频理解：链接解析失败 %s：%s", url, res.note)
         # 把成品发到群里（每条消息只发一次；重复请求命中
         # 上面的 _link_cache 后不会走到这里，所以不会二次刷屏）。
-        if paths and opts.get("send_link_video", True):
-            for path in paths:
-                await self._send_parsed_video(event, path)
+        # 引用消息里的链接只用于这次理解，不再转发视频，避免重复一条。
+        if paths:
+            if send_video and opts.get("send_link_video", True):
+                for path in paths:
+                    await self._send_parsed_video(event, path)
+            elif not send_video:
+                logger.info(
+                    "视频理解：引用消息里的链接只做理解，不再转发视频（%d 条）",
+                    len(paths),
+                )
         return remember((paths, notes, descs))
 
     async def _send_parsed_video(self, event: AstrMessageEvent, path: str) -> None:
