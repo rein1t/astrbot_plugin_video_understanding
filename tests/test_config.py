@@ -60,6 +60,9 @@ class ConfSchemaTest(unittest.TestCase):
             "bili_text_mode",
             "asr_mode",
             "asr_provider",
+            "asr_local_url",
+            "asr_local_model",
+            "asr_local_key",
             "asr_max_minutes",
             "transcript_max_chars",
             "desc_max_chars",
@@ -86,7 +89,14 @@ class ConfSchemaTest(unittest.TestCase):
         self.assertEqual(expected, set(self.items))
 
     def test_finite_values_are_dropdowns_or_sliders(self) -> None:
-        free_text = {"ffmpeg_path", "bili_cookies", "douyin_cookies"}
+        free_text = {
+            "ffmpeg_path",
+            "bili_cookies",
+            "douyin_cookies",
+            "asr_local_url",
+            "asr_local_model",
+            "asr_local_key",
+        }
         special = {"video_provider_id"}
         for key, spec in self.items.items():
             with self.subTest(key=key):
@@ -168,8 +178,8 @@ class ConfSchemaTest(unittest.TestCase):
             ),
             "asr_mode": (["off", "missing_only", "always"], "missing_only"),
             "asr_provider": (
-                ["auto", "astrbot", "bcut", "siliconflow"],
-                "auto",
+                ["fastest", "cheapest", "astrbot", "local", "bcut"],
+                "fastest",
             ),
             "asr_max_minutes": (["3", "5", "10", "20", "30"], "10"),
             "transcript_max_chars": (

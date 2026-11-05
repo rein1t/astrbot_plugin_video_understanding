@@ -449,19 +449,39 @@
         "description": "ASR 通道",
         "type": "string",
         "options": [
-          "auto",
+          "fastest",
+          "cheapest",
           "astrbot",
-          "bcut",
-          "siliconflow"
+          "local",
+          "bcut"
         ],
         "labels": [
-          "自动（内置 STT → 硅基 → 必剪）",
+          "最快优先（内置 STT → 本地 → 必剪）",
+          "最便宜优先（本地 → 必剪 → 内置 STT）",
           "只用 AstrBot 内置 STT",
-          "只用必剪 BCut（免 key）",
-          "只用硅基流动"
+          "只用本地 ASR 接口",
+          "只用必剪 BCut（免 key）"
         ],
-        "default": "auto",
-        "hint": "auto 会按「内置 STT → 硅基流动（复用已配置的 embedding key）→ 必剪 BCut（免 key）」逐条回退；显式选择则只用那一条，失败就跳过转写。内置 STT 由主人在 AstrBot 面板配置，插件不保存 key。"
+        "default": "fastest",
+        "hint": "两条链都会自动回退：fastest 按「内置 STT（进程内）→ 本地接口（一次 HTTP）→ 必剪（上传+轮询）」；cheapest 按「本地自建（零成本）→ 必剪（免 key）→ 内置 STT（可能走付费云）」。显式选择则只用那一条，失败就跳过转写。"
+      },
+      "asr_local_url": {
+        "description": "本地 ASR 接口地址",
+        "type": "string",
+        "default": "",
+        "hint": "填完整 URL，例如 http://127.0.0.1:8000/v1/audio/transcriptions。兼容 OpenAI /audio/transcriptions 与 whisper.cpp /inference 这类 multipart 接口（字段 file，可带 model，返回 JSON text 或纯文本）。留空则跳过本地通道。"
+      },
+      "asr_local_model": {
+        "description": "本地 ASR 模型名",
+        "type": "string",
+        "default": "whisper-1",
+        "hint": "作为 multipart 的 model 字段发送；多数本地服务忽略它。whisper.cpp 这类不认 model 的服务可以留空。"
+      },
+      "asr_local_key": {
+        "description": "本地 ASR 访问令牌（可选）",
+        "type": "string",
+        "default": "",
+        "hint": "需要鉴权时填 Bearer token；本地无鉴权就留空。"
       },
       "asr_max_minutes": {
         "description": "ASR 最长音频（分钟）",

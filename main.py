@@ -264,7 +264,9 @@ class VideoUnderstandingPlugin(star.Star):
         )
         asr_mode = choice("asr_mode", "missing_only", ("off", "missing_only", "always"))
         asr_provider = choice(
-            "asr_provider", "auto", ("auto", "astrbot", "bcut", "siliconflow")
+            "asr_provider",
+            "fastest",
+            ("fastest", "cheapest", "astrbot", "local", "bcut"),
         )
         return {
             "enable_video": _cfg_bool(raw, "enable_video", True),
@@ -279,6 +281,9 @@ class VideoUnderstandingPlugin(star.Star):
             "bili_text_mode": bili_text_mode,
             "asr_mode": asr_mode,
             "asr_provider": asr_provider,
+            "asr_local_url": _cfg_str(raw, "asr_local_url", "").strip(),
+            "asr_local_model": _cfg_str(raw, "asr_local_model", "whisper-1").strip(),
+            "asr_local_key": _cfg_str(raw, "asr_local_key", "").strip(),
             "asr_max_minutes": _cfg_int(raw, "asr_max_minutes", 10, 1, 60),
             "transcript_max_chars": _cfg_int(
                 raw, "transcript_max_chars", 2000, 200, 20000
@@ -402,32 +407,6 @@ class VideoUnderstandingPlugin(star.Star):
         """字幕/转写缓存目录（data/plugin_data/<插件名>/transcripts）。"""
         return self._link_cache_dir().parent / _TRANSCRIPT_CACHE_DIR
 
-    def _siliconflow_key(self) -> tuple[str, str]:
-        """从 AstrBot 已配置的硅基 provider 里找 ASR 用的 key（不新增配置）。"""
-        default_base = "https://api.siliconflow.cn/v1"
-        try:
-            cfg = self.context.get_config()
-        except Exception:  # noqa: BLE001
-            return "", default_base
-        providers = cfg.get("provider") or []
-        if not isinstance(providers, list):
-            return "", default_base
-        candidates: list[tuple[str, str]] = []
-        for item in providers:
-            if not isinstance(item, dict) or item.get("enable") is False:
-                continue
-            key = str(item.get("embedding_api_key") or "").strip()
-            if not key:
-                continue
-            base = str(
-                item.get("embedding_api_base") or item.get("api_base") or ""
-            ).strip()
-            candidates.append((key, base or default_base))
-        for key, base in candidates:
-            if "siliconflow" in base.lower():
-                return key, base
-        return candidates[0] if candidates else ("", default_base)
-
     async def _stt_provider(self, event: AstrMessageEvent | None = None):
         """取主人在 AstrBot 面板配置的内置 STT provider；没有就 None。"""
         umo = getattr(event, "unified_msg_origin", None) or None
@@ -438,16 +417,15 @@ class VideoUnderstandingPlugin(star.Star):
             return None
 
     def _asr_chain(self, opts: dict) -> list[str]:
-        """ASR 通道顺序。auto 才自动回退，显式选择只走那一条。"""
+        """ASR 通道顺序。显式选择只走那一条，两条链才自动回退。"""
         provider = opts["asr_provider"]
-        if provider == "astrbot":
-            return ["astrbot"]
-        if provider == "bcut":
-            return ["bcut"]
-        if provider == "siliconflow":
-            return ["siliconflow"]
-        # auto：内置 STT 优先，未配置时先硅基（已实测稳定），最后必剪兜底。
-        return ["astrbot", "siliconflow", "bcut"]
+        if provider in ("astrbot", "local", "bcut"):
+            return [provider]
+        if provider == "cheapest":
+            # 本地自建零成本 -> BCut 免 key -> 内置 STT 可能走付费云。
+            return ["local", "bcut", "astrbot"]
+        # fastest（默认）：内置 STT 已在进程内 -> 本地一次 HTTP -> BCut 要上传+轮询。
+        return ["astrbot", "local", "bcut"]
 
     async def _bili_subtitle(
         self, path: str, site: SiteVideo, opts: dict
@@ -536,20 +514,24 @@ class VideoUnderstandingPlugin(star.Star):
                             text=text,
                             provider=transcript_mod.provider_id(provider),
                         )
+                    elif kind == "local":
+                        url = opts.get("asr_local_url") or ""
+                        if not url:
+                            raise transcript_mod.TranscriptError(
+                                "本地 ASR 接口地址未配置"
+                            )
+                        result = await transcript_mod.transcribe_local(
+                            audio,
+                            url=url,
+                            model=opts.get("asr_local_model") or "",
+                            api_key=opts.get("asr_local_key") or "",
+                            timeout=min(300.0, max(60.0, minutes * 8.0)),
+                        )
                     elif kind == "bcut":
                         result = await transcript_mod.transcribe_bcut(
                             audio,
                             timeout=min(240.0, max(90.0, minutes * 20.0)),
                             poll=1.0,
-                        )
-                    else:
-                        key, base = self._siliconflow_key()
-                        if not key:
-                            raise transcript_mod.TranscriptError(
-                                "没有可用的硅基流动 key"
-                            )
-                        result = await transcript_mod.transcribe_siliconflow(
-                            audio, api_key=key, base_url=base
                         )
                 except transcript_mod.TranscriptError as exc:
                     logger.info("视频理解：ASR 通道 %s 不可用：%s", kind, exc)
@@ -1318,7 +1300,6 @@ class VideoUnderstandingPlugin(star.Star):
         edge_limit = self._edge_limit(opts)
         stt = await self._stt_provider(event)
         stt_id = transcript_mod.provider_id(stt) if stt is not None else ""
-        sf_key, _sf_base = self._siliconflow_key()
         if opts["video_provider_id"]:
             provider = self._video_provider(opts)
             model_line = "视频理解模型：%s%s" % (
@@ -1394,10 +1375,14 @@ class VideoUnderstandingPlugin(star.Star):
                     "always": "总是转写",
                 }.get(opts["asr_mode"], opts["asr_mode"]),
             ),
-            "ASR 通道：%s（上限 %d 分钟）"
-            % (opts["asr_provider"], opts["asr_max_minutes"]),
+            "ASR 通道：%s（%s；上限 %d 分钟）"
+            % (
+                opts["asr_provider"],
+                " → ".join(self._asr_chain(opts)),
+                opts["asr_max_minutes"],
+            ),
             "内置 STT：%s" % (stt_id or "未配置"),
-            "硅基流动回退：%s" % ("已找到 key" if sf_key else "未配置"),
+            "本地 ASR：%s" % (opts["asr_local_url"] or "未配置"),
             "文字上限：字幕/转写 %d 字，简介 %d 字；缓存 7 天"
             % (opts["transcript_max_chars"], opts["desc_max_chars"]),
             "最多发 %d 张宫格图，每张最长边 %s"
