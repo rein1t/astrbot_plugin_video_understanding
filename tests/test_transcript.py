@@ -12,8 +12,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import httpx
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -328,98 +326,6 @@ class SubtitleTest(unittest.TestCase):
         self.assertIs(result, good)
         self.assertEqual(2, once.await_count)
         self.assertEqual(1, sleep.await_count)
-
-
-class LocalASRTest(unittest.TestCase):
-    def _audio(self) -> str:
-        fd, path = tempfile.mkstemp(suffix=".wav")
-        os.write(fd, b"RIFF----WAVEfmt ")
-        os.close(fd)
-        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
-        return path
-
-    @staticmethod
-    def _client(handler):
-        original = transcript.httpx.AsyncClient
-
-        def factory(**kwargs):
-            kwargs["transport"] = httpx.MockTransport(handler)
-            return original(**kwargs)
-
-        return mock.patch.object(transcript.httpx, "AsyncClient", new=factory)
-
-    def test_requires_url(self) -> None:
-        with self.assertRaises(transcript.TranscriptError):
-            asyncio.run(transcript.transcribe_local("x.wav", url=""))
-
-    def test_v1_url_and_json_response(self) -> None:
-        audio = self._audio()
-        seen: dict = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            seen["path"] = request.url.path
-            seen["auth"] = request.headers.get("authorization")
-            seen["model"] = "whisper-1" in request.content.decode("utf-8", "ignore")
-            return httpx.Response(
-                200,
-                json={
-                    "text": "  你好  世界 ",
-                    "segments": [{"start": 1, "end": 2, "text": "你好"}],
-                },
-            )
-
-        with self._client(handler):
-            result = asyncio.run(
-                transcript.transcribe_local(
-                    audio,
-                    url="http://asr.local/v1",
-                    model="whisper-1",
-                    api_key="secret",
-                )
-            )
-        self.assertEqual("/v1/audio/transcriptions", seen["path"])
-        self.assertEqual("Bearer secret", seen["auth"])
-        self.assertTrue(seen["model"])
-        self.assertEqual("你好 世界", result.text)
-        self.assertEqual(1, len(result.cues))
-        self.assertEqual("local", result.provider)
-
-    def test_plain_text_response(self) -> None:
-        audio = self._audio()
-        with self._client(
-            lambda request: httpx.Response(
-                200,
-                text="纯文本结果",
-                headers={"content-type": "text/plain; charset=utf-8"},
-            )
-        ):
-            result = asyncio.run(
-                transcript.transcribe_local(audio, url="http://asr.local/inference")
-            )
-        self.assertEqual("纯文本结果", result.text)
-        self.assertEqual([], result.cues)
-
-    def test_http_error_is_reported(self) -> None:
-        audio = self._audio()
-        with self._client(lambda request: httpx.Response(500, text="boom")):
-            with self.assertRaises(transcript.TranscriptError):
-                asyncio.run(
-                    transcript.transcribe_local(audio, url="http://asr.local/asr")
-                )
-
-
-class SegmentTest(unittest.TestCase):
-    def test_segment_cues(self) -> None:
-        cues = transcript._segment_cues(
-            [
-                {"start": 1.5, "end": 2.5, "text": " 句子 "},
-                {"start": 3, "end": 4, "text": ""},
-                {"text": "no time"},
-            ]
-        )
-        self.assertEqual(2, len(cues))
-        self.assertEqual("句子", cues[0].text)
-        self.assertEqual(1.5, cues[0].start)
 
 
 if __name__ == "__main__":

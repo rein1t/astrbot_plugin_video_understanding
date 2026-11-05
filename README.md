@@ -144,23 +144,17 @@ B 站的 DASH 音视频是两条流：要转发视频时会额外下载一条音
 
 `asr_provider` 决定走谁：
 
-- `fastest`（默认）：内置 STT → 本地接口 → 必剪。内置 STT 在进程内最快；本地
-  接口一次 HTTP；必剪要五步上传+轮询，通常最慢；
-- `cheapest`：本地接口 → 必剪 → 内置 STT。本地自建零成本，必剪免 key，内置
-  STT 可能走付费云，所以放最后；
-- `astrbot` / `local` / `bcut`：只走那一条，失败就跳过转写。
+- `fastest`（默认）：内置 STT → 必剪。内置 STT 在进程内最快；必剪要五步上传+
+  轮询，通常最慢；
+- `cheapest`：必剪 → 内置 STT。必剪免 key；内置 STT 可能走付费云，所以放最后；
+- `astrbot` / `bcut`：只走那一条，失败就跳过转写。
 
-本地接口用 `asr_local_url` 配置，填**完整端点**，例如
-`http://127.0.0.1:8000/v1/audio/transcriptions`；只填到 `/v1` 会自动补
-`/audio/transcriptions`。兼容 OpenAI 风格的 multipart（`file` + 可选 `model`），
-也兼容 whisper.cpp server 的 `/inference`（返回 JSON `text` 或纯文本）。
-`asr_local_model` 默认 `whisper-1`（多数本地服务忽略），`asr_local_key` 是可选
-Bearer token；本地无鉴权留空，插件不内置任何 key。
+内置 STT 在 AstrBot 面板里配置；如果面板里配的是本地 STT provider（本地 Whisper /
+SenseVoice 等），也走这条，插件不再单独维护本地接口地址。
 
 `asr_max_minutes` 限制只转写前 N 分钟（默认 10）。ffmpeg 抽出单声道 16 kHz wav 后
 交给对应通道：内置 STT 用 `get_using_stt_provider_async()` + `get_text(path)`，
-本地接口走 multipart POST，必剪走匿名五步上传协议。转写成功、`/vustatus` 会显示
-实际通道链与 provider id。
+必剪走匿名五步上传协议。转写成功、`/vustatus` 会显示实际通道链与 provider id。
 
 字幕和转写结果缓存在
 `data/plugin_data/astrbot_plugin_video_understanding/transcripts/`，按
@@ -182,7 +176,7 @@ B 站接口偶发空轨时会重试最多 3 次；仍为空则记一行「没有
 
 | 指令 | 作用 |
 | --- | --- |
-| `/vustatus`（别名 `媒体状态`） | 自检：ffmpeg、精度档位、链接解析、本会话开关、发视频开关、B 站文字/ASR 通道链、本地 ASR 与内置 STT |
+| `/vustatus`（别名 `媒体状态`） | 自检：ffmpeg、精度档位、链接解析、本会话开关、发视频开关、B 站文字/ASR 通道链与内置 STT |
 | `/关闭解析` | 关闭**当前会话**的 B 站/抖音链接解析（管理员指令） |
 | `/开启解析` | 恢复当前会话的链接解析（管理员指令） |
 
@@ -274,17 +268,14 @@ B 站接口偶发空轨时会重试最多 3 次；仍为空则记一行「没有
 | --- | --- | --- |
 | `bili_text_mode` | `meta_subtitle` | `off` / `meta` / `meta_subtitle`；后两者注入 B 站标题/UP/时长/简介，`meta_subtitle` 再取字幕 |
 | `asr_mode` | `missing_only` | `off` / `missing_only` / `always`；`missing_only` 只在没有字幕时转写 |
-| `asr_provider` | `fastest` | `fastest` / `cheapest` / `astrbot` / `local` / `bcut`；两条链见上 |
-| `asr_local_url` | `""` | 本地 ASR 完整端点，如 `http://127.0.0.1:8000/v1/audio/transcriptions`；留空跳过 |
-| `asr_local_model` | `"whisper-1"` | multipart 的 `model` 字段；本地服务不需要可留空 |
-| `asr_local_key` | `""` | 可选 Bearer token；本地无鉴权留空 |
+| `asr_provider` | `fastest` | `fastest` / `cheapest` / `astrbot` / `bcut`；两条链见上 |
 | `asr_max_minutes` | `"10"` | 3 / 5 / 10 / 20 / 30 分钟；只转写前 N 分钟 |
 | `transcript_max_chars` | `"2000"` | 1000 / 2000 / 4000 / 8000 字；字幕和转写共用预算 |
 | `desc_max_chars` | `"400"` | 200 / 400 / 800 字；B 站简介截断长度 |
 
-字幕需要 `bili_cookies` 里有 `SESSDATA`。ASR 默认 `fastest`（内置 STT → 本地 →
-必剪）；`cheapest` 是本地 → 必剪 → 内置 STT。缓存目录 `transcripts/`，按
-`bvid+分P` 或文件 `路径+大小+mtime` 区分，7 天清理。
+字幕需要 `bili_cookies` 里有 `SESSDATA`。ASR 默认 `fastest`（内置 STT → 必剪）；
+`cheapest` 是必剪 → 内置 STT。缓存目录 `transcripts/`，按 `bvid+分P` 或文件
+`路径+大小+mtime` 区分，7 天清理。
 
 ### 高级（advanced）
 
@@ -352,7 +343,7 @@ python -m unittest discover -s tests -p "test*.py"
 
 `make_bench.py` 生成 15s 五段硬切、20s 静止屏幕、20s 一镜到底、60s 硬切循环四段；
 `bench_local.py` 对前三段跑 low / medium / high 三档，再单独测 60s 视频的三档。
-回归共 **127 项**，约 1.2s（2026-11-05：`Ran 127 tests / OK`）。
+回归共 **122 项**，约 1.0s（2026-11-05：`Ran 122 tests / OK`）。
 
 本机（Windows 10，Python 3.10.9，ffmpeg 2023-03-02 build）2026-11-04 三次复跑，
 表中为中位数：
@@ -505,7 +496,7 @@ astrbot_plugin_video_understanding/
 │   ├── douyin.py           抖音：ttwid、分享页解析、无水印地址、下载
 │   ├── http.py             共享 httpx 客户端、JSON、流式下载与大小限制
 │   ├── site_types.py       SiteVideo 数据类
-│   ├── transcript.py       B 站字幕、音频抽取、内置 STT/本地接口/必剪 ASR、文字缓存
+│   ├── transcript.py       B 站字幕、音频抽取、内置 STT/必剪 ASR、文字缓存
 │   ├── sessions.py         会话级开关的落盘读写（sessions.json）
 │   ├── config_view.py      分组配置的扁平化视图（兼容旧平铺配置）
 │   └── ffmpeg_path.py      ffmpeg 探测 + 调用 + 元信息解析

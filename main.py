@@ -266,7 +266,7 @@ class VideoUnderstandingPlugin(star.Star):
         asr_provider = choice(
             "asr_provider",
             "fastest",
-            ("fastest", "cheapest", "astrbot", "local", "bcut"),
+            ("fastest", "cheapest", "astrbot", "bcut"),
         )
         return {
             "enable_video": _cfg_bool(raw, "enable_video", True),
@@ -281,9 +281,6 @@ class VideoUnderstandingPlugin(star.Star):
             "bili_text_mode": bili_text_mode,
             "asr_mode": asr_mode,
             "asr_provider": asr_provider,
-            "asr_local_url": _cfg_str(raw, "asr_local_url", "").strip(),
-            "asr_local_model": _cfg_str(raw, "asr_local_model", "whisper-1").strip(),
-            "asr_local_key": _cfg_str(raw, "asr_local_key", "").strip(),
             "asr_max_minutes": _cfg_int(raw, "asr_max_minutes", 10, 1, 60),
             "transcript_max_chars": _cfg_int(
                 raw, "transcript_max_chars", 2000, 200, 20000
@@ -419,13 +416,13 @@ class VideoUnderstandingPlugin(star.Star):
     def _asr_chain(self, opts: dict) -> list[str]:
         """ASR 通道顺序。显式选择只走那一条，两条链才自动回退。"""
         provider = opts["asr_provider"]
-        if provider in ("astrbot", "local", "bcut"):
+        if provider in ("astrbot", "bcut"):
             return [provider]
         if provider == "cheapest":
-            # 本地自建零成本 -> BCut 免 key -> 内置 STT 可能走付费云。
-            return ["local", "bcut", "astrbot"]
-        # fastest（默认）：内置 STT 已在进程内 -> 本地一次 HTTP -> BCut 要上传+轮询。
-        return ["astrbot", "local", "bcut"]
+            # BCut 免 key -> 内置 STT 可能走付费云。
+            return ["bcut", "astrbot"]
+        # fastest（默认）：内置 STT 已在进程内 -> BCut 要上传+轮询。
+        return ["astrbot", "bcut"]
 
     async def _bili_subtitle(
         self, path: str, site: SiteVideo, opts: dict
@@ -513,19 +510,6 @@ class VideoUnderstandingPlugin(star.Star):
                         result = transcript_mod.ASRResult(
                             text=text,
                             provider=transcript_mod.provider_id(provider),
-                        )
-                    elif kind == "local":
-                        url = opts.get("asr_local_url") or ""
-                        if not url:
-                            raise transcript_mod.TranscriptError(
-                                "本地 ASR 接口地址未配置"
-                            )
-                        result = await transcript_mod.transcribe_local(
-                            audio,
-                            url=url,
-                            model=opts.get("asr_local_model") or "",
-                            api_key=opts.get("asr_local_key") or "",
-                            timeout=min(300.0, max(60.0, minutes * 8.0)),
                         )
                     elif kind == "bcut":
                         result = await transcript_mod.transcribe_bcut(
@@ -1382,7 +1366,6 @@ class VideoUnderstandingPlugin(star.Star):
                 opts["asr_max_minutes"],
             ),
             "内置 STT：%s" % (stt_id or "未配置"),
-            "本地 ASR：%s" % (opts["asr_local_url"] or "未配置"),
             "文字上限：字幕/转写 %d 字，简介 %d 字；缓存 7 天"
             % (opts["transcript_max_chars"], opts["desc_max_chars"]),
             "最多发 %d 张宫格图，每张最长边 %s"

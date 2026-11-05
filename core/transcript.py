@@ -8,8 +8,7 @@
 三条文字来源的优先级（由 main.py 组合）：
   1. B 站 CC / AI 字幕（需要 bili_cookies 里有 SESSDATA）；
   2. AstrBot 内置 STT provider（主人在面板配好即用，插件不持 key）；
-  3. 回退：本地 HTTP ASR（OpenAI /audio/transcriptions 或 whisper.cpp 风格）
-     或 B 站必剪（BCut，免 key）。
+  3. 回退：B 站必剪（BCut，免 key）。
 
 B 站字幕接口字段参考了 MIT 许可的 astrbot_plugin_parser（Zhalslar）与
 bcut-asr（SocialSisterYi）的公开协议说明；本文件是独立实现，没有拷贝代码。
@@ -677,116 +676,4 @@ async def transcribe_bcut(
         provider="bcut",
         cues=cues,
         detail="%d 句" % len(cues),
-    )
-
-
-# ----------------------------------------------------------------------
-# 本地 HTTP ASR（OpenAI /audio/transcriptions 兼容）
-# ----------------------------------------------------------------------
-def _segment_cues(segments: list) -> list[Cue]:
-    cues: list[Cue] = []
-    for seg in segments or []:
-        if not isinstance(seg, dict):
-            continue
-        text = clean_inline(seg.get("text") or "")
-        if not text:
-            continue
-        try:
-            start = float(seg.get("start", seg.get("from", 0)) or 0)
-            end = float(seg.get("end", seg.get("to", start)) or start)
-        except (TypeError, ValueError):
-            start, end = 0.0, 0.0
-        cues.append(Cue(start, max(start, end), text))
-    return cues
-
-
-async def transcribe_local(
-    audio_path: str,
-    *,
-    url: str,
-    model: str = "",
-    api_key: str = "",
-    timeout: float = 180.0,
-) -> ASRResult:
-    """调用自建/本地 HTTP ASR。
-
-    兼容 OpenAI 风格的 ``POST <url>``（multipart：``file`` + 可选 ``model``），
-    也兼容 whisper.cpp server 的 ``/inference``：只要它接受 multipart ``file``
-    并返回 JSON ``text`` 即可。``url`` 要填完整端点；如果只填到 ``/v1``，
-    会自动补 ``/audio/transcriptions``。
-    """
-    endpoint = (url or "").strip()
-    if not endpoint:
-        raise TranscriptError("没有配置本地 ASR 接口地址")
-    if "://" not in endpoint:
-        endpoint = "http://" + endpoint
-    if endpoint.rstrip("/").endswith("/v1"):
-        endpoint = endpoint.rstrip("/") + "/audio/transcriptions"
-
-    try:
-        payload = await asyncio.to_thread(Path(audio_path).read_bytes)
-    except OSError as exc:
-        raise TranscriptError("读取音频失败：%s" % exc) from exc
-
-    headers = {}
-    key = (api_key or "").strip()
-    if key:
-        headers["Authorization"] = "Bearer " + key
-
-    form = {}
-    model_name = (model or "").strip()
-    if model_name:
-        form["model"] = model_name
-
-    try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout, connect=5.0), follow_redirects=True
-        ) as cli:
-            resp = await cli.post(
-                endpoint,
-                headers=headers,
-                files={"file": (Path(audio_path).name, payload, "audio/wav")},
-                data=form or None,
-            )
-    except httpx.HTTPError as exc:
-        raise TranscriptError("本地 ASR 请求失败：%s" % exc) from exc
-
-    if resp.status_code >= 400:
-        raise TranscriptError(
-            "本地 ASR HTTP %d：%s" % (resp.status_code, resp.text[:200])
-        )
-
-    body = resp.text or ""
-    data = None
-    ctype = resp.headers.get("content-type", "").lower()
-    if "json" in ctype or body.lstrip().startswith(("{", "[")):
-        try:
-            data = resp.json()
-        except ValueError:
-            data = None
-
-    cues: list[Cue] = []
-    if isinstance(data, dict):
-        error = data.get("error")
-        if error:
-            if isinstance(error, dict):
-                error = error.get("message") or error.get("type") or str(error)
-            raise TranscriptError("本地 ASR 返回错误：%s" % error)
-        cues = _segment_cues(data.get("segments") or [])
-        text = data.get("text") or data.get("result") or ""
-        if not text and isinstance(data.get("transcription"), str):
-            text = data["transcription"]
-        text = clean_inline(text if isinstance(text, str) else str(text))
-    else:
-        text = clean_inline(body)
-
-    if not text:
-        text = "\n".join(c.text for c in cues)
-    if not text:
-        raise TranscriptError("本地 ASR 没有识别到语音")
-    return ASRResult(
-        text=text,
-        provider="local",
-        cues=cues,
-        detail="%s / %d 段" % (model_name or "默认模型", len(cues)),
     )
