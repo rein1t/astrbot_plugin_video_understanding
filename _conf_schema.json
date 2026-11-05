@@ -79,7 +79,7 @@
         "description": "B 站 cookies（可选）",
         "type": "text",
         "default": "",
-        "hint": "形如 SESSDATA=xxx; bili_jct=yyy。不填也能下公开视频（一般 480P）；填了才能拿 720P/1080P 和高码率流。留空即可。"
+        "hint": "填 SESSDATA 即可，只贴值也行（插件会自动补 SESSDATA=）。不填也能下公开视频（一般 480P）；填了才能拿 720P/1080P 和高码率流，以及 B 站字幕。"
       },
       "douyin_cookies": {
         "description": "抖音 cookies（可选）",
