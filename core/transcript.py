@@ -168,23 +168,41 @@ def format_plain(text: str, max_chars: int = 2000) -> str:
     return body[: max(0, limit - 1)] + "…"
 
 
-def format_bili_info(site: SiteVideo, max_desc: int = 400) -> str:
-    """B 站标题 / UP / 时长 / 简介。没有可用字段时返回空串。"""
+def format_site_info(site: SiteVideo, max_desc: int = 400) -> str:
+    """链接视频的标题 / 作者 / 时长 / 简介，按平台换标签。
+
+    B 站有独立的标题和简介；抖音只有一条 ``desc`` 文案，标题是从文案
+    首行剥掉话题/提及后得到的，简介位置放完整文案。
+    """
     title = clean_inline(site.title)
     if not title:
         return ""
     desc = clean_inline(site.desc)
     if len(desc) > max_desc:
         desc = desc[: max(0, max_desc - 1)] + "…"
-    lines = ["【B站视频信息】", "标题：%s" % title]
+    platform = (site.platform or "").strip()
+    is_bili = bool(site.bvid or site.aid) or "哔哩" in platform or "B站" in platform
+    is_douyin = "抖音" in platform
+    if is_bili:
+        header, author_label, desc_label = "【B站视频信息】", "UP主", "简介"
+    elif is_douyin:
+        header, author_label, desc_label = "【抖音视频信息】", "作者", "文案"
+    else:
+        header, author_label, desc_label = "【视频信息】", "作者", "简介"
+    lines = [header, "标题：%s" % title]
     if site.author:
-        lines.append("UP主：%s" % site.author)
+        lines.append("%s：%s" % (author_label, site.author))
     if site.duration:
         lines.append("时长：%s" % fmt_ts(site.duration))
-    if site.pages and site.pages > 1:
+    if is_bili and site.pages and site.pages > 1:
         lines.append("分P：第 %d/%d P" % (site.page, site.pages))
-    lines.append("简介：%s" % (desc or "（无简介）"))
+    lines.append("%s：%s" % (desc_label, desc or ("（无%s）" % desc_label)))
     return "\n".join(lines)
+
+
+def format_bili_info(site: SiteVideo, max_desc: int = 400) -> str:
+    """兼容旧调用名；实际已按平台分派。"""
+    return format_site_info(site, max_desc)
 
 
 # ----------------------------------------------------------------------

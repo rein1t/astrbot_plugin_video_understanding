@@ -33,6 +33,8 @@ _UA = (
 )
 
 _ROUTER_RE = re.compile(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", re.S)
+_HASHTAG_RE = re.compile(r"[#＃][^\s#＃@]+")
+_MENTION_RE = re.compile(r"@[\w.+\-]+")
 _SHORT_HOSTS = ("v.douyin.com", "jx.douyin.com")
 _ID_PATTERNS = (
     re.compile(r"iesdouyin\.com/share/(?:slides|video|note)/(\d+)"),
@@ -136,6 +138,22 @@ def _pick_item(data: dict) -> dict:
     raise http.LinkError("抖音分享页没有返回作品（可能已删除或仅自己可见）")
 
 
+def _douyin_title(desc: str, vid: str) -> str:
+    """从作品文案里取一个像标题的短句。
+
+    抖音没有独立的标题字段，``desc`` 就是全部文案；不少作品只写话题和
+    @，或者把话题直接粘在正文后面。逐行剥掉话题/提及，取第一条还有
+    正文的行；全都没有就回退到作品号。
+    """
+    for line in (desc or "").splitlines():
+        text = _HASHTAG_RE.sub(" ", line)
+        text = _MENTION_RE.sub(" ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        if text:
+            return text[:80]
+    return "抖音视频 %s" % vid
+
+
 def _duration_seconds(value) -> float:
     try:
         seconds = float(value or 0)
@@ -196,13 +214,13 @@ async def resolve(
             raise http.LinkError("视频时长 %.0f 秒，超过上限 %.0f 秒"
                                  % (duration, max_seconds))
 
-        title = (item.get("desc") or "").strip().splitlines()[0] if item.get("desc") else ""
-        title = title[:80] or ("抖音视频 %s" % vid)
+        desc = (item.get("desc") or "").strip()
+        title = _douyin_title(desc, vid)
         author = ((item.get("author") or {}).get("nickname") or "").strip()
 
         dest = cache_dir / ("douyin-%s.mp4" % vid)
         if dest.is_file() and dest.stat().st_size > 0:
-            return SiteVideo(str(dest), title, author, duration, "抖音")
+            return SiteVideo(str(dest), title, author, duration, "抖音", desc=desc)
 
         media = _play_url(item)
         try:
@@ -212,4 +230,4 @@ async def resolve(
             raise
         except Exception as exc:  # noqa: BLE001
             raise http.LinkError("下载抖音视频失败：%s" % exc) from exc
-        return SiteVideo(str(dest), title, author, duration, "抖音")
+        return SiteVideo(str(dest), title, author, duration, "抖音", desc=desc)

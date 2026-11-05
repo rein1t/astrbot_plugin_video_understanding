@@ -51,6 +51,24 @@ class HelpersTest(unittest.TestCase):
         self.assertAlmostEqual(319.854, douyin._duration_seconds(319854))
         self.assertAlmostEqual(12.0, douyin._duration_seconds(12))
 
+    def test_douyin_title_strips_tags_and_mentions(self) -> None:
+        self.assertEqual(
+            "山丘｜李宗盛",
+            douyin._douyin_title("山丘｜李宗盛\n#山丘 #李宗盛", VID),
+        )
+        self.assertEqual(
+            "正文",
+            douyin._douyin_title("#话题 @某人\n正文 #尾巴", VID),
+        )
+        self.assertEqual(
+            "正文",
+            douyin._douyin_title("正文#话题#另一个 @某人", VID),
+        )
+        self.assertEqual(
+            "抖音视频 " + VID,
+            douyin._douyin_title("#话题 @某人", VID),
+        )
+
     def test_play_url_prefers_token(self) -> None:
         item = {"video": {"play_addr": {"uri": "v0200fg", "url_list": ["https://x/playwm/"]}}}
         self.assertEqual(
@@ -144,6 +162,7 @@ class ResolveTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual("抖音", site.platform)
         self.assertIn("李宗盛", site.title)
+        self.assertIn("#李宗盛", site.desc)
         self.assertAlmostEqual(319.854, site.duration)
         self.assertTrue(site.path.endswith("douyin-%s.mp4" % VID))
         self.assertEqual(4096, Path(site.path).stat().st_size)

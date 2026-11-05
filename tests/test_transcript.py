@@ -80,6 +80,20 @@ class FormatTest(unittest.TestCase):
         site = SiteVideo("a.mp4", "", "UP", 1, "哔哩哔哩")
         self.assertEqual("", transcript.format_bili_info(site))
 
+    def test_douyin_info(self) -> None:
+        site = SiteVideo(
+            "a.mp4", "标题", "作者", 84.3, "抖音",
+            desc="标题 #话题 @某人",
+        )
+        out = transcript.format_site_info(site, 400)
+        self.assertIn("【抖音视频信息】", out)
+        self.assertIn("标题：标题", out)
+        self.assertIn("作者：作者", out)
+        self.assertIn("时长：01:24", out)
+        self.assertIn("文案：标题 #话题 @某人", out)
+        self.assertNotIn("UP主", out)
+        self.assertNotIn("分P", out)
+
     def test_normalize_cookie_text(self) -> None:
         raw = "a" * 222
         self.assertEqual("SESSDATA=" + raw, transcript.normalize_cookie_text(raw))

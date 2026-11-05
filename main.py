@@ -554,7 +554,7 @@ class VideoUnderstandingPlugin(star.Star):
         mode = opts["bili_text_mode"]
         parts: list[str] = []
         if site is not None and mode in ("meta", "meta_subtitle"):
-            info = transcript_mod.format_bili_info(site, opts["desc_max_chars"])
+            info = transcript_mod.format_site_info(site, opts["desc_max_chars"])
             if info:
                 parts.append(info)
         subtitle = None
@@ -1346,12 +1346,12 @@ class VideoUnderstandingPlugin(star.Star):
             + ("开" if self._session_link_enabled(event) else "关（发 /开启解析 恢复）"),
             "解析后发视频："
             + ("开（解析成功会发一条视频到本会话）" if opts["send_link_video"] else "关（只给模型看）"),
-            "B 站文字：%s；ASR：%s"
+            "视频文字：%s；ASR：%s"
             % (
                 {
                     "off": "关",
-                    "meta": "标题/UP/时长/简介",
-                    "meta_subtitle": "标题/UP/时长/简介 + 字幕",
+                    "meta": "标题/作者/时长/简介（B站/抖音）",
+                    "meta_subtitle": "标题/作者/时长/简介（B站/抖音）+ B站字幕",
                 }.get(opts["bili_text_mode"], opts["bili_text_mode"]),
                 {
                     "off": "关",
