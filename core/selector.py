@@ -23,7 +23,15 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
-from .cuts import HSV_GRID_BYTES, score_pair
+from .cuts import (
+    GATE_RADIUS,
+    HSV_GRID_BYTES,
+    bg_keep,
+    bg_stats,
+    guard_height_ratio,
+    mc_stats,
+    score_pair,
+)
 
 # ---------------------------------------------------------------- 档位预设
 
@@ -84,6 +92,21 @@ INTEGRAL_PER_SEC = 4.0  # 每秒积 4 分（REF_SCORE）
 MARK_MIN_GAP = 0.5
 SILENT_FLOOR_SEC = 20.0
 DUP_MIN = 8.0
+
+# 运动补偿 / 背景守卫（数值与 see-now 默认值一致）
+CUT_MC_ABS = 60.0  # 变化格占比 ≥60 才够「换镜头」
+CUT_MC_MIN_SCORE = 6.0  # 分数太低不值得跑邻域匹配
+CUT_SPIKE_MC_ABS = 20.0  # 尖峰旁路也要有一点运动补偿证据
+CUT_BG_ABS = 100.0  # 背景变化 ≥100（满格）视为前景离开
+CUT_BG_MAX_SCORE = 60.0  # 只有低中分才做前景守卫
+CUT_BG_MIN_CELLS = 128  # 稳定格太少，没有可信背景
+CUT_BG_MAX_CHANGED = 600  # 变化格太多 = 整屏变了，不像手挡
+CUT_BG_MAX_SPAN_Y = 0.85  # 变化纵向跨度 / 有效画面高度
+CUT_FUTURE_DELAY = 0.5  # 候选点等 0.5s 看后续帧
+CUT_FUTURE_MIN_SCORE = 60.0  # 只有高分候选才值得等
+CUT_FUTURE_KEEP = 100.0  # 改掉的背景格仍偏离 ≥100 → 前景没走
+CUT_FUTURE_MIN_CHANGED = 64
+CUT_FUTURE_REF_WINDOW = 8  # 背景模型最多用 8 帧历史
 
 SELECT_MODES = ("auto", "uniform", "scene")
 TIER_NAMES = ("low", "medium", "high")
@@ -178,6 +201,8 @@ def resolve_options(conf: dict | None) -> dict:
         "sec_per_frame": sec_per_frame,
         "show_labels": bool(conf.get("show_labels", True)),
         "ffmpeg_path": str(conf.get("ffmpeg_path") or ""),
+        # 单张图字节预算（KB）。0 关闭；默认 700KB，只影响编码，不改帧数。
+        "image_max_bytes": max(200, min(2000, _int_conf(conf, "image_max_bytes", 700))),
     }
 
 
@@ -190,6 +215,20 @@ class _Entry:
     score: float | None  # 与上一帧的分数；首帧 None
     prev_score: float  # 再上一帧的分数（没有则 0）
     hsv: bytes
+    prev_hsv: bytes | None = None
+    mc: float = 0.0  # 邻域匹配后仍变化的格子占比 ×255
+    span_y: float = 0.0  # 变化格的纵向跨度（占画面高度）
+    bg: dict | None = None  # 稳定背景模型（bg_stats 结果）
+    guard_y: float = 1.0  # 有效画面高度占比（扣黑边）
+    hist: tuple[bytes, ...] = ()  # 本帧之前的历史帧（用于识别「闪一下又回来」）
+
+
+def _gone(result: dict) -> bool:
+    """bgKeep 的判定：改掉的背景格足够多，且到未来帧基本都回来了。"""
+    if not result or result.get("changed", 0) < CUT_FUTURE_MIN_CHANGED:
+        return False
+    score = result.get("score")
+    return score is not None and score < CUT_FUTURE_KEEP
 
 
 class ScenePicker:
@@ -241,6 +280,7 @@ class ScenePicker:
         self._last_cut = -1e9
         self._last_bound = 0.0
         self._started = False
+        self._history: deque[bytes] = deque(maxlen=CUT_FUTURE_REF_WINDOW)
 
     # -- 对外 ---------------------------------------------------------
     def push(self, t: float, hsv: bytes) -> None:
@@ -253,17 +293,30 @@ class ScenePicker:
             self._started = True
             self._prev_hsv = hsv
             self._prev_score = None
+            self._history.append(hsv)
             self._keep(_Entry(float(t), None, 0.0, hsv), "start")
             return
 
         score = score_pair(self._prev_hsv, hsv)  # type: ignore[arg-type]
         prev_score = float(self._prev_score or 0.0)
-        entry = _Entry(float(t), score, prev_score, hsv)
+        entry = _Entry(
+            float(t), score, prev_score, hsv, prev_hsv=self._prev_hsv,
+            hist=tuple(self._history),
+        )
+        self._attach_stats(entry)
+        self._history.append(hsv)
         self._pending.append(entry)
-        # 延迟一帧判定：切点尖峰要拿「后一帧」的分数做比较
-        if len(self._pending) >= 2:
-            e = self._pending.popleft()
-            self._decide(e, self._pending[0].score)
+        # 延迟一帧判定：切点尖峰要拿「后一帧」的分数做比较；
+        # 高分候选还要再等 0.5s，用后续帧确认不是「手挡了一下」。
+        while len(self._pending) >= 2:
+            e = self._pending[0]
+            fut = None
+            if self._needs_future(e):
+                fut = self._find_future(e)
+                if fut is None:
+                    break
+            self._pending.popleft()
+            self._decide(e, self._pending[0].score, fut)
         self._prev_hsv = hsv
         self._prev_score = score
 
@@ -271,7 +324,8 @@ class ScenePicker:
         while self._pending:
             e = self._pending.popleft()
             nxt = self._pending[0].score if self._pending else None
-            self._decide(e, nxt)
+            fut = self._find_future(e) if self._needs_future(e) else None
+            self._decide(e, nxt, fut)
         # scene 模式承诺「只保留硬切点」，连尾帧也不补。
         if self.mode != "scene":
             self._add_tail()
@@ -280,19 +334,85 @@ class ScenePicker:
             self._fill_gap()
         return list(self.picks)
 
-    # -- 判定 ---------------------------------------------------------
-    def _decide(self, e: _Entry, next_score: float | None) -> None:
+    # -- 判定辅助 -----------------------------------------------------
+    def _attach_stats(self, e: _Entry) -> None:
+        s = float(e.score or 0.0)
+        if s < CUT_MC_MIN_SCORE:
+            return
+        mc = mc_stats(e.prev_hsv, e.hsv, radius=GATE_RADIUS)  # type: ignore[arg-type]
+        e.mc = float(mc["score"])
+        e.span_y = float(mc["span_y"])
+        if len(self._history) < CUT_FUTURE_REF_WINDOW:
+            return
+        e.bg = bg_stats(list(self._history), e.hsv)
+        if s < CUT_BG_MAX_SCORE:
+            e.guard_y = guard_height_ratio(e.hsv)
+
+    def _needs_future(self, e: _Entry) -> bool:
+        return float(e.score or 0.0) >= CUT_FUTURE_MIN_SCORE and e.bg is not None
+
+    def _find_future(self, e: _Entry) -> "_Entry | None":
+        for x in self._pending:
+            if x.t - e.t >= CUT_FUTURE_DELAY - 1e-9:
+                return x
+        return None
+
+    def _future_fg(self, e: _Entry, fut: "_Entry | None") -> bool:
+        """候选帧之后 0.5s，被改掉的背景格还没回来 → 只是前景（手）离开画面。"""
+        if fut is None or not e.bg or not e.bg.get("model"):
+            return False
+        model = e.bg["model"]
+        if _gone(bg_keep(model, e.hsv, fut.hsv)):
+            return True
+        if e.prev_hsv is not None and _gone(bg_keep(model, e.prev_hsv, e.hsv)):
+            return True
+        return False
+
+    def _fg_motion(self, e: _Entry) -> bool:
+        """低中分 + 小面积变化 + 纵向跨度有限 → 判手/物体遮挡，不切。"""
+        s = float(e.score or 0.0)
+        if s >= CUT_BG_MAX_SCORE or not e.bg:
+            return False
+        bg_score = e.bg.get("score")
+        if bg_score is None or not (0 < bg_score < CUT_BG_ABS):
+            return False
+        if e.bg.get("stable", 0) < CUT_BG_MIN_CELLS:
+            return False
+        if e.bg.get("changed", 0) > CUT_BG_MAX_CHANGED:
+            return False
+        if e.guard_y < 0.25:
+            return False
+        if e.span_y / max(1e-6, e.guard_y) >= CUT_BG_MAX_SPAN_Y:
+            return False
+        return True
+
+    def _returns_to_recent_scene(self, e: _Entry) -> bool:
+        """候选帧和 0.5s 前的画面几乎一样 → 这是「闪了一下又回来」，不是新场景。
+
+        mc 只看「邻域里找不找得到对应」，闪光帧的前后两条边都很像换镜头；
+        真实的硬切之后不会回到刚才那张画面，靠这条把回边挡掉。
+        """
+        return any(score_pair(h, e.hsv) < self.dup_min for h in e.hist)
+
+    def _decide(self, e: _Entry, next_score: float | None, future: "_Entry | None" = None) -> None:
         s = float(e.score or 0.0)
         px = float(e.prev_score or 0.0)
         nx = float(next_score) if next_score is not None else None
 
         # 尖峰：本帧变化明显大于前后两帧。nx 为空说明是最后一帧，按尖峰处理。
         spike = nx is None or (s > CUT_SPIKE * max(1.0, px, nx))
-        if s >= self.cut_abs and spike and (e.t - self._last_cut) >= self.cut_min_gap:
-            self._last_cut = e.t
-            self.acc = 0.0
-            self._keep(e, "cut")
-            return
+        mc_cut = s >= CUT_MC_MIN_SCORE and e.mc >= CUT_MC_ABS
+        spike_cut = s >= self.cut_abs and spike and e.mc >= CUT_SPIKE_MC_ABS
+        if (mc_cut or spike_cut) and self._returns_to_recent_scene(e):
+            # 闪一下又回到刚才那张画面：前后两条边都不算换镜头
+            mc_cut = spike_cut = False
+        if mc_cut or spike_cut:
+            blocked = self._fg_motion(e) or self._future_fg(e, future)
+            if not blocked and (e.t - self._last_cut) >= self.cut_min_gap:
+                self._last_cut = e.t
+                self.acc = 0.0
+                self._keep(e, "cut")
+                return
 
         if self.mode == "scene":
             # 场景模式只认硬切，不靠积分补帧

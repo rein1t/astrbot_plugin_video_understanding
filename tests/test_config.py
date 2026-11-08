@@ -76,6 +76,7 @@ class ConfSchemaTest(unittest.TestCase):
             "video_cells_per_grid",
             "video_grid_columns",
             "image_max_edge",
+            "image_max_bytes",
             "video_max_duration_sec",
             "video_timeout_sec",
             "video_sec_per_frame",
@@ -147,6 +148,7 @@ class ConfSchemaTest(unittest.TestCase):
             "transcript_max_chars": (500, 10000, 500, 2000),
             "desc_max_chars": (50, 2000, 50, 400),
             "video_sec_per_frame": (1, 30, 1, 4),
+            "image_max_bytes": (200, 2000, 50, 700),
         }
         for key, (lo, hi, step, default) in expected.items():
             with self.subTest(key=key):

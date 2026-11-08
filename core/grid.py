@@ -36,6 +36,10 @@ GAP = 6
 LABEL_COLOR = (255, 255, 255)
 LABEL_BG = (0, 0, 0)
 
+# 视觉模型按 42px 一格切 patch 计 token（rows * (cols + 1) + 2）。
+# 画布宽度不落在 42 的整数倍上，就会白付一整列的钱，所以统一向下对齐。
+PATCH = 42
+
 # 单格宽度低于这个值，小字（字幕/表格）基本读不准，需要在说明里警告用户。
 MIN_LEGIBLE_CELL_W = 240
 
@@ -73,6 +77,50 @@ def _label_text(seconds: float) -> str:
     if seconds < 10:
         return f"t={seconds:.1f}s"
     return f"t={seconds:.0f}s"
+
+
+def _wrap_caption(
+    draw, text: str, font, max_w: int, max_lines: int = 3
+) -> list[str]:
+    """把一句台词按像素宽折行，最多 max_lines 行，溢出补省略号。"""
+    if not text or max_w <= 0 or max_lines <= 0:
+        return []
+    lines: list[str] = []
+    cur = ""
+    overflow = False
+    for ch in text:
+        trial = cur + ch
+        try:
+            fits = draw.textlength(trial, font=font) <= max_w
+        except Exception:  # noqa: BLE001
+            fits = len(trial) * 8 <= max_w
+        if fits:
+            cur = trial
+            continue
+        if not cur:  # 单字就超宽，硬塞一个，避免死循环
+            cur = ch
+            continue
+        lines.append(cur)
+        cur = ch
+        if len(lines) >= max_lines:
+            overflow = True
+            break
+    if cur and len(lines) < max_lines:
+        lines.append(cur)
+    elif cur:
+        overflow = True
+    if overflow and lines:
+        last = lines[-1]
+        while last:
+            try:
+                fits = draw.textlength(last + "…", font=font) <= max_w
+            except Exception:  # noqa: BLE001
+                fits = True
+            if fits:
+                break
+            last = last[:-1]
+        lines[-1] = last + "…"
+    return lines
 
 
 def grid_layout(
@@ -160,7 +208,29 @@ def resolve_edge(
         target = cols * max(1, int(cell_w)) + GAP * (cols + 1)
     if edge_limit and edge_limit > 0:
         target = min(target, int(edge_limit))
-    return max(EDGE_FLOOR // 2, min(EDGE_CEILING, target))
+    target = max(EDGE_FLOOR // 2, min(EDGE_CEILING, target))
+    # 先向下取到 42 的倍数，再让出最后一道留白：调用方用 target + GAP 当画布宽，
+    # 正好落在 42 的整数倍上（见 _fit_canvas）。
+    target = (target // PATCH) * PATCH
+    return max(PATCH, target - GAP)
+
+
+def _fit_canvas(cols: int, cell_w: int, cap: int = 0) -> tuple[int, int]:
+    """把画布宽度对齐到 42 的整数倍，返回 (canvas_w, cell_w)。
+
+    - 内容已经贴着预算（差 < 一个 patch）：直接用 cap（cap 本身是对齐值），
+      省掉因取整白付的一整列；
+    - 内容明显小于预算：向上取整到 42 的倍数，只加右侧留白，不缩图
+      （向上取整不会增加 cols，token 不变）。
+    """
+    gap_total = GAP * (cols + 1)
+    content = cols * max(1, int(cell_w)) + gap_total
+    if cap and 0 <= cap - content < PATCH:
+        cw = (cap - gap_total) // cols
+        if cw >= 1:
+            return cap, cw
+    canvas_w = max(PATCH, ((content + PATCH - 1) // PATCH) * PATCH)
+    return canvas_w, max(1, int(cell_w))
 
 
 def plan_grid(
@@ -189,20 +259,22 @@ def plan_grid(
     fh = max(1, int(frame_h))
     cols, rows = grid_layout(n, columns, cell_aspect=fw / float(fh))
     target = resolve_edge(cols, fw, max_edge=max_edge, edge_limit=edge_limit)
-    avail = max(1, target - GAP * (cols + 1))
+    avail = max(1, target - GAP * cols)
     cap_w = max(1, avail // cols)
     cw, ch = fw, fh
     if cw > cap_w:
         scale = cap_w / float(cw)
         cw = max(1, int(cw * scale))
         ch = max(1, int(ch * scale))
+    canvas_w, cw = _fit_canvas(cols, cw, target + GAP)
+    canvas_h = rows * ch + GAP * (rows + 1)
     return {
         "cols": cols,
         "rows": rows,
         "cell_w": cw,
         "cell_h": ch,
-        "canvas_w": cols * cw + GAP * (cols + 1),
-        "canvas_h": rows * ch + GAP * (rows + 1),
+        "canvas_w": canvas_w,
+        "canvas_h": canvas_h,
         "legible": cw >= MIN_LEGIBLE_CELL_W,
     }
 
@@ -217,6 +289,7 @@ def compose_grid(
     show_labels: bool = True,
     cell_size: tuple[int, int] | None = None,
     info: dict | None = None,
+    captions: list[str | None] | None = None,
 ) -> bytes | None:
     """把多帧拼成一张宫格图，返回 PNG 字节。
 
@@ -229,6 +302,7 @@ def compose_grid(
         show_labels: 是否在每格左上角写时间戳。
         cell_size: 强制每格尺寸；None 表示按内容自适应。
         info: 传入一个 dict 时，会把实际布局参数写进去（供上层写说明文字）。
+        captions: 与 frames 等长的台词；None/空串表示这格没有台词，不画也不占位。
 
     Returns:
         PNG 字节；失败返回 None。
@@ -250,14 +324,15 @@ def compose_grid(
 
         # 按目标画布宽度反推单格宽度上限（扣掉格子之间的留白）。
         if cell_size is None:
-            avail = max(1, target - GAP * (cols + 1))
+            avail = max(1, target - GAP * cols)
             cap_w = max(1, avail // cols)
             if cw > cap_w:
                 scale = cap_w / float(cw)
                 cw = max(1, int(cw * scale))
                 ch = max(1, int(ch * scale))
-
-        canvas_w = cols * cw + GAP * (cols + 1)
+            canvas_w, cw = _fit_canvas(cols, cw, target + GAP)
+        else:
+            canvas_w = cols * cw + GAP * (cols + 1)
         canvas_h = rows * ch + GAP * (rows + 1)
         if info is not None:
             info.update(
@@ -304,8 +379,40 @@ def compose_grid(
                 )
                 draw.text((bx + pad, by + pad), text, fill=LABEL_COLOR, font=font)
 
-        # 整体缩到目标边长以内（auto 模式下通常已经刚好，不会触发）
-        if max(canvas.size) > target:
+                # 台词贴在角标下面：只有这一帧有台词时才画，没台词的格子
+                # 不预留任何空间（否则格子会忽大忽小，画面本身也变小）。
+                cap = captions[i] if captions and i < len(captions) else None
+                if cap:
+                    cap_font = _load_font(max(9, min(15, ch // 16)))
+                    if cap_font is not None:
+                        lines = _wrap_caption(
+                            draw, str(cap), cap_font, max(32, cw - 8)
+                        )
+                        cap_y = by + th + pad * 2 + 2
+                        for line in lines:
+                            try:
+                                cb = draw.textbbox((0, 0), line, font=cap_font)
+                                lw, lh = cb[2] - cb[0], cb[3] - cb[1]
+                            except Exception:  # noqa: BLE001
+                                lw, lh = len(line) * 9, 13
+                            if cap_y + lh + pad * 2 > off_y + ch:
+                                break
+                            draw.rectangle(
+                                [bx, cap_y, bx + min(cw - 8, lw + pad * 2),
+                                 cap_y + lh + pad * 2],
+                                fill=LABEL_BG,
+                            )
+                            draw.text(
+                                (bx + pad, cap_y + pad),
+                                line,
+                                fill=LABEL_COLOR,
+                                font=cap_font,
+                            )
+                            cap_y += lh + pad * 2 + 1
+
+        # 自动布局时尺寸已按 target 反推，不再二次缩放（会破坏 42 对齐）；
+        # 强制 cell_size 时才做兜底缩放。
+        if cell_size is not None and max(canvas.size) > target:
             canvas.thumbnail((target, target), Image.LANCZOS)
 
         buf = io.BytesIO()

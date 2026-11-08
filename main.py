@@ -292,6 +292,7 @@ class VideoUnderstandingPlugin(star.Star):
             "video_cells_per_grid": eff["cells_per_grid"],
             "max_images": eff["max_images"],
             "image_max_edge": eff["max_edge"],
+        "image_max_bytes": _cfg_int(raw, "image_max_bytes", 700, 200, 2000),
             "video_sec_per_frame": int(eff["sec_per_frame"]),
             "video_max_duration_sec": eff["max_duration_sec"],
             "video_timeout_sec": eff["timeout_sec"],
@@ -380,21 +381,25 @@ class VideoUnderstandingPlugin(star.Star):
                 "png": None,
                 "note": "[视频] 收到视频，但本机没有可用的 ffmpeg，无法抽帧看画面。",
             }
+        # 文字增强是「锦上添花」：字幕、ASR 任何一步失败都只记日志，
+        # 不能影响抽帧。先取文字是为了把台词按时间窗贴到对应帧上；
+        # 抽帧本身不依赖它，失败了就出无台词的宫格。
+        cues: list = []
+        block = ""
+        try:
+            block = await self._text_block(path, opts, cues)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("视频理解：文字增强失败（不影响画面）：%s", exc)
         result = await asyncio.to_thread(
             media_mod.describe_video,
             path,
             conf=opts,
             edge_limit=self._edge_limit(opts),
+            cues=cues or None,
         )
-        # 文字增强是「锦上添花」：字幕、ASR 任何一步失败都只记日志，
-        # 不能影响已经抽好的宫格图。
-        try:
-            block = await self._text_block(path, opts)
-            if block:
-                result = dict(result)
-                result["text_note"] = block
-        except Exception as exc:  # noqa: BLE001
-            logger.info("视频理解：文字增强失败（不影响画面）：%s", exc)
+        if block:
+            result = dict(result)
+            result["text_note"] = block
         return result
 
     # ------------------------------------------------------------------
@@ -548,8 +553,14 @@ class VideoUnderstandingPlugin(star.Star):
             transcript_mod.cleanup_audio(audio)
         return None
 
-    async def _text_block(self, path: str, opts: dict) -> str:
-        """组装注入用的文字块：B 站/抖音信息、字幕、转写，放在图片之前。"""
+    async def _text_block(
+        self, path: str, opts: dict, cues_out: list | None = None
+    ) -> str:
+        """组装注入用的文字块：B 站/抖音信息、字幕、转写，放在图片之前。
+
+        ``cues_out`` 不为 None 时，把最终真正注入的那批带时间片段追加进去，
+        供 ``describe_video`` 把台词贴到对应帧上。
+        """
         site = self._link_sites.get(path)
         mode = opts["bili_text_mode"]
         parts: list[str] = []
@@ -566,6 +577,8 @@ class VideoUnderstandingPlugin(star.Star):
                 )
                 if body:
                     parts.append("【字幕】\n" + body)
+                    if cues_out is not None:
+                        cues_out.extend(subtitle.cues)
                     logger.info(
                         "视频理解：字幕 %d 字（%s%s）",
                         len(subtitle.text),
@@ -614,6 +627,8 @@ class VideoUnderstandingPlugin(star.Star):
                 )
                 if body:
                     parts.append("【转写】\n" + body)
+                    if cues_out is not None and asr.cues:
+                        cues_out.extend(asr.cues)
                     logger.info(
                         "视频理解：ASR 完成，provider=%s，%d 字（%s）",
                         asr.provider,

@@ -117,6 +117,44 @@ class FormatTest(unittest.TestCase):
         )
 
 
+class AssignCuesTest(unittest.TestCase):
+    """台词按时间窗贴到覆盖它的那一帧（卡 26 项 4）。"""
+
+    def test_cue_goes_to_covering_frame(self) -> None:
+        times = [0.0, 3.0, 6.0, 9.0]
+        cues = [_cue(0.0, 2.0, "开场白"), _cue(4.5, 5.5, "第二段"), _cue(9.5, 10, "最后")]
+        out = transcript.assign_cues_to_frames(cues, times)
+        self.assertEqual(["开场白", "第二段", None, "最后"], out)
+
+    def test_frame_before_first_cue_has_none(self) -> None:
+        out = transcript.assign_cues_to_frames([_cue(5, 6, "晚到")], [0.0, 3.0, 6.0])
+        self.assertEqual([None, "晚到", None], out)
+
+    def test_same_frame_cues_are_joined(self) -> None:
+        cues = [_cue(0.1, 0.5, "你"), _cue(0.6, 1.0, "好")]
+        out = transcript.assign_cues_to_frames(cues, [0.0, 5.0])
+        self.assertEqual("你好", out[0])
+
+    def test_per_frame_caption_is_capped(self) -> None:
+        cues = [_cue(0.0, 1.0, "字" * 60)]
+        out = transcript.assign_cues_to_frames(cues, [0.0], per_frame_chars=40)
+        self.assertEqual(40, len(out[0]))
+        self.assertTrue(out[0].endswith("…"))
+
+    def test_total_budget_drops_later_frames(self) -> None:
+        cues = [_cue(0.0, 1.0, "甲" * 40), _cue(5.0, 6.0, "乙" * 40)]
+        out = transcript.assign_cues_to_frames(
+            cues, [0.0, 5.0], max_chars=50, per_frame_chars=40
+        )
+        self.assertEqual("甲" * 40, out[0])
+        self.assertEqual(10, len(out[1]))  # 预算只剩 10 字：9 字 + …
+        self.assertTrue(out[1].endswith("…"))
+
+    def test_empty_inputs(self) -> None:
+        self.assertEqual([], transcript.assign_cues_to_frames([_cue(0, 1, "x")], []))
+        self.assertEqual([None], transcript.assign_cues_to_frames([], [0.0]))
+
+
 class CacheTest(unittest.TestCase):
     def test_roundtrip_and_expiry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

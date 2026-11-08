@@ -17,10 +17,98 @@ import tempfile
 
 from astrbot.api import logger
 
+try:
+    from PIL import Image
+except Exception:  # noqa: BLE001
+    Image = None  # type: ignore
+
 from .ffmpeg_path import probe_media, resolve_ffmpeg
-from . import selector
+from . import selector, transcript
 from .grid import MIN_LEGIBLE_CELL_W, compose_grid, single_png
 from .video_reader import extract_frames_at, extract_video_frames, grab_cover
+
+
+def fit_image_bytes(data: bytes, max_bytes: int) -> tuple[bytes, str]:
+    """把一张图压到字节预算以内，返回 (字节, 扩展名)。
+
+    顺序：PNG 原样 → JPEG q=85 → JPEG q=70 → 逐次缩边（每次 0.85）重编
+    JPEG。只压超出预算的图；预算内不动，避免无谓的再编码损失。缩小边长
+    不省 token（视觉编码按 42px patch 计费），所以先降质量、后降尺寸。
+
+    Args:
+        data: 原始 PNG 字节。
+        max_bytes: 预算（字节）；<=0 表示不限。
+
+    Returns:
+        (bytes, "png" | "jpg")；解码失败时原样返回 PNG。
+    """
+    if not data or max_bytes <= 0 or len(data) <= max_bytes:
+        return data, "png"
+    if Image is None:
+        return data, "png"
+    try:
+        import io
+
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("字节预算：图片解码失败，保持原样：%s", exc)
+        return data, "png"
+
+    best = data
+    best_ext = "png"
+
+    def _jpeg(img) -> bytes:
+        import io
+
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=70, optimize=True)
+        return buf.getvalue()
+
+    for quality in (85, 70):
+        try:
+            import io
+
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality, optimize=True)
+            out = buf.getvalue()
+        except Exception:  # noqa: BLE001
+            continue
+        if len(out) < len(best) or best_ext == "png":
+            best, best_ext = out, "jpg"
+        if len(out) <= max_bytes:
+            return out, "jpg"
+
+    cur = im
+    for _ in range(12):
+        w, h = cur.size
+        if max(w, h) <= 320:
+            break
+        cur = cur.resize((max(1, int(w * 0.85)), max(1, int(h * 0.85))), Image.LANCZOS)
+        try:
+            out = _jpeg(cur)
+        except Exception:  # noqa: BLE001
+            break
+        best, best_ext = out, "jpg"
+        if len(out) <= max_bytes:
+            return out, "jpg"
+    return best, best_ext
+
+
+def _apply_byte_budget(
+    pngs: list[bytes], max_bytes: int
+) -> tuple[list[bytes], list[str]]:
+    """对一组宫格图逐张执行字节预算，返回 (图, 格式) 两个等长列表。"""
+    if not pngs:
+        return [], []
+    if max_bytes <= 0:
+        return list(pngs), ["png"] * len(pngs)
+    out: list[bytes] = []
+    formats: list[str] = []
+    for png in pngs:
+        data, ext = fit_image_bytes(png, max_bytes)
+        out.append(data)
+        formats.append(ext)
+    return out, formats
 
 
 def human_size(n: int) -> str:
@@ -83,6 +171,7 @@ def compose_grids(
     edge_limit: int = 0,
     show_labels: bool = True,
     plans: list[dict] | None = None,
+    captions: list[str | None] | None = None,
 ) -> list[bytes]:
     """把多帧拆成若干张宫格图。
 
@@ -103,6 +192,7 @@ def compose_grids(
         edge_limit: 外部上限（AstrBot 图片压缩上限），0 = 不限制。
         show_labels: 是否标时间戳。
         plans: 传入列表时，把每张图的实际布局参数追加进去。
+        captions: 与 images 等长的台词，贴到对应格子的角标下面；None = 无台词。
 
     Returns:
         PNG 字节列表，可能为空。
@@ -116,11 +206,12 @@ def compose_grids(
         limit = 1
     else:
         limit = max(1, int(max_images or 1))
-        # 均衡拆图：9 帧 / 每张 4 格不该切成 4+4+1（最后一张只有一个格子，
-        # 既浪费一张图的 token 又难看），应该切成 3+3+3。
+        # 先塞满再拆：从第一张开始按 cells_per_grid 装满，最后一张装余数。
+        # 9 帧 / 每张 4 格 → 4+4+1（旧版均衡成 3+3+3，白白少发两张图的信息量）。
+        # 只有张数会超过 max_images 时才退回均分，否则会丢帧。
         chunks_needed = (total + per - 1) // per
-        chunks = min(limit, chunks_needed)
-        per = (total + chunks - 1) // chunks
+        if chunks_needed > limit:
+            per = (total + limit - 1) // limit
     out: list[bytes] = []
     for start in range(0, total, per):
         if len(out) >= limit:
@@ -129,6 +220,9 @@ def compose_grids(
         chunk_times = None
         if times:
             chunk_times = list(times[start:start + per])
+        chunk_captions = None
+        if captions:
+            chunk_captions = list(captions[start:start + per])
         info: dict = {}
         png = compose_grid(
             chunk,
@@ -138,6 +232,7 @@ def compose_grids(
             edge_limit=edge_limit,
             show_labels=show_labels,
             info=info,
+            captions=chunk_captions,
         )
         if png:
             out.append(png)
@@ -168,6 +263,7 @@ def describe_video(
     cut_min_gap_ms: int = 0,
     integral_seconds: int = 0,
     ffmpeg_path: str = "",
+    cues: list | None = None,
 ) -> dict:
     """解析视频，产出宫格图与文字说明。
 
@@ -179,6 +275,7 @@ def describe_video(
         path: 本地视频路径。
         conf: 面板配置字典；给了它就忽略下面那组兼容参数。
         edge_limit: AstrBot 图片压缩上限，0 = 不限制。
+        cues: 带时间的字幕/转写片段；按时间窗贴到对应帧的角标下面。
         其余参数: 兼容旧调用方（conf 为空时生效）。
 
     Returns:
@@ -290,6 +387,10 @@ def describe_video(
         else:
             cover = grab_cover(path, max_edge=int(opts["max_edge"]) or 480, timeout=min(30.0, float(opts["timeout_sec"])))
             png = single_png(cover, max_edge=int(opts["max_edge"]), edge_limit=edge_limit) if cover is not None else None
+            if png:
+                png, _ext = fit_image_bytes(
+                    png, int(opts.get("image_max_bytes") or 0) * 1024
+                )
             note = head + "。抽帧失败（%s）" % (reason or out.get("reason") or "未知原因")
             note += "，只附上了首帧。" if png else "，无法看到画面，只能给出元信息层面的判断。"
             pngs = [png] if png else []
@@ -303,6 +404,18 @@ def describe_video(
 
     times = [float(t) for (t, _im) in frames]
     images = [im for (_t, im) in frames]
+    # 台词贴帧：把每句按时间窗分给覆盖它的那一帧，渲染在角标下面。
+    # 失败只记日志，宫格照常出（文字增强永远是锦上添花）。
+    captions = None
+    if cues:
+        try:
+            captions = transcript.assign_cues_to_frames(
+                cues,
+                times,
+                max_chars=int((conf or {}).get("transcript_max_chars") or 2000),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.info("视频理解：台词贴帧失败（不影响画面）：%s", exc)
     plans: list[dict] = []
     pngs = compose_grids(
         images,
@@ -314,11 +427,15 @@ def describe_video(
         edge_limit=edge_limit,
         show_labels=bool(opts["show_labels"]),
         plans=plans,
+        captions=captions,
     )
+    max_bytes = int(opts.get("image_max_bytes") or 0) * 1024
+    pngs, formats = _apply_byte_budget(pngs, max_bytes)
     if not pngs:
         png = single_png(images[0], max_edge=int(opts["max_edge"]), edge_limit=edge_limit)
+        pngs, _formats = _apply_byte_budget([png] if png else [], max_bytes)
+        png = pngs[0] if pngs else None
         note = head + "。宫格拼图失败，只附上了首帧。"
-        pngs = [png] if png else []
         return {
             "ok": png is not None,
             "pngs": pngs,
@@ -379,15 +496,19 @@ def describe_video(
             "stats": stats,
             "picks": picks,
             "times": times,
+            "image_formats": formats,
         },
     }
 
 
 def save_png_temp(png: bytes, *, prefix: str = "media_reader_") -> str | None:
-    """把 PNG 字节写到临时文件，返回绝对路径。
+    """把图片字节写到临时文件，返回绝对路径。
+
+    字节预算可能把图转成 JPEG，所以后缀按文件头判断（JPEG 的 FF D8 FF），
+    不能让 .png 后缀配 JPEG 内容——有的客户端会按后缀解析。
 
     Args:
-        png: PNG 字节。
+        png: PNG 或 JPEG 字节。
         prefix: 文件名前缀。
 
     Returns:
@@ -396,10 +517,11 @@ def save_png_temp(png: bytes, *, prefix: str = "media_reader_") -> str | None:
     if not png:
         return None
     try:
-        fd, path = tempfile.mkstemp(prefix=prefix, suffix=".png")
+        suffix = ".jpg" if png[:3] == b"\xff\xd8\xff" else ".png"
+        fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix)
         with os.fdopen(fd, "wb") as fh:
             fh.write(png)
         return path
     except Exception as exc:  # noqa: BLE001
-        logger.warning("临时 PNG 写盘失败：%s", exc)
+        logger.warning("临时图片写盘失败：%s", exc)
         return None

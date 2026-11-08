@@ -387,6 +387,17 @@
         "default": "-1",
         "hint": "-1 = 跟随精度档位（low 1280，medium 1600，high 1920）；0 = 不缩放，按单格最小可读宽度自动算。"
       },
+      "image_max_bytes": {
+        "description": "单张宫格图的字节预算",
+        "type": "int",
+        "slider": {
+          "min": 200,
+          "max": 2000,
+          "step": 50
+        },
+        "default": 700,
+        "hint": "单位 KB。超预算的图先转 JPEG（质量 85 → 70），还不够再逐步缩小边长；预算内不动。发送链路对图片体积敏感时调小，觉得画面糊就调大。"
+      },
       "raise_image_compress_limit": {
         "description": "自动抬高 AstrBot 图片压缩上限",
         "type": "bool",

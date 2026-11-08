@@ -1,8 +1,14 @@
 # -*- coding: utf-8 -*-
-"""生成卡 15 的三段基准视频（硬切 / 一镜到底 / 静止）。
+"""生成本机验收用的基准视频（卡 15 三段 + 卡 26 三段 60s 量级）。
 
 用法（插件根目录）：
     python tests/make_bench.py --out %TEMP%\\video_understanding_bench
+
+产出：
+- hard_cut.mp4 / static.mp4 / one_shot.mp4   卡 15 的 15-20s 功能片
+- hard_cut_60s.mp4                           60s 硬切幻灯片（20 段，19 个切点）
+- static_60s.mp4                             60s 静止画面
+- handheld_60s.mp4                           60s 手持一镜到底（整屏平移 + 抖动）
 
 只写 --out 指定的目录，不碰插件目录以外的别的东西。
 """
@@ -28,6 +34,10 @@ SEG_COLORS = [
     (232, 190, 50),
     (190, 60, 170),
 ]
+# 60s 幻灯片：5 段循环 4 轮 = 20 段、19 个切点
+SLIDES_60 = 20
+# 手持一镜到底的底层大图（比输出大，留出平移余量）
+BIG_W, BIG_H = 1920, 1080
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -75,7 +85,7 @@ def _hard_cut_pngs(out: Path) -> list[Path]:
     return paths
 
 
-def _static_png(out: Path) -> Path:
+def _static_png(out: Path, name: str = "static.png") -> Path:
     im = Image.new("RGB", (W, H), (26, 30, 38))
     d = ImageDraw.Draw(im)
     d.rectangle([80, 60, 1200, 660], fill=(38, 44, 56), outline=(96, 108, 128), width=3)
@@ -86,26 +96,74 @@ def _static_png(out: Path) -> Path:
         d.rectangle([120, y, 1120, y + 22], fill=(70, 80, 96))
         d.rectangle([120, y + 30, 120 + (i * 97) % 700, y + 36], fill=(110, 122, 142))
     d.text((930, 610), "00:20", font=_font(48, True), fill=(210, 216, 228))
-    p = out / "static.png"
+    p = out / name
     im.save(p)
     return p
 
 
-def _concat_hard_cut(ff: str, out: Path, pngs: list[Path]) -> Path:
-    list_file = out / "hard_cut_list.txt"
+def _big_scene_png(out: Path) -> Path:
+    """1920x1080 的“屏幕录制”底图：平移时每帧都有大量细节，专门逼误切。"""
+    im = Image.new("RGB", (BIG_W, BIG_H), (18, 22, 30))
+    d = ImageDraw.Draw(im)
+    for row in range(6):
+        for col in range(8):
+            x = 40 + col * 235
+            y = 40 + row * 170
+            fill = (34 + (row * 17) % 40, 40 + (col * 23) % 40, 52 + (row + col) % 40)
+            d.rectangle([x, y, x + 215, y + 150], fill=fill, outline=(90, 100, 120), width=2)
+            for k in range(4):
+                d.rectangle([x + 14, y + 18 + k * 30, x + 40 + (k * 47 + col * 13) % 150, y + 32 + k * 30], fill=(120, 132, 150))
+    d.rectangle([40, 40, BIG_W - 40, 110], fill=(48, 56, 72))
+    d.text((70, 55), "HANDHELD SCREEN WALKTHROUGH", font=_font(44, True), fill=(240, 244, 250))
+    for i in range(12):
+        d.text((70 + i * 150, 1020), "FRAME %02d" % i, font=_font(28, True), fill=(190, 200, 216))
+    p = out / "big_scene.png"
+    im.save(p)
+    return p
+
+
+def _concat_hard_cut(ff: str, out: Path, pngs: list[Path], dst_name: str, repeats: int = 1) -> Path:
+    list_file = out / (dst_name + "_list.txt")
     lines = []
-    for p in pngs:
-        lines.append("file '%s'" % p.as_posix())
-        lines.append("duration %d" % SEG_SECONDS)
+    for _ in range(repeats):
+        for p in pngs:
+            lines.append("file '%s'" % p.as_posix())
+            lines.append("duration %d" % SEG_SECONDS)
     lines.append("file '%s'" % pngs[-1].as_posix())
     list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    dst = out / "hard_cut.mp4"
+    dst = out / dst_name
     _run([
         ff, "-y", "-hide_banner", "-loglevel", "error",
         "-f", "concat", "-safe", "0", "-i", str(list_file),
-        "-t", str(len(pngs) * SEG_SECONDS),
+        "-t", str(len(pngs) * SEG_SECONDS * repeats),
         "-vf", "fps=%d,format=yuv420p" % FPS,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-movflags", "+faststart", str(dst),
+    ])
+    return dst
+
+
+def _loop_still(ff: str, png: Path, seconds: int, dst: Path, crf: int = 20) -> Path:
+    _run([
+        ff, "-y", "-hide_banner", "-loglevel", "error",
+        "-loop", "1", "-i", str(png), "-t", str(seconds), "-r", str(FPS),
+        "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
+        "-movflags", "+faststart", str(dst),
+    ])
+    return dst
+
+
+def _handheld(ff: str, png: Path, seconds: int, dst: Path) -> Path:
+    """整屏平移 + 手持抖动：一镜到底，预期 0 个切点。"""
+    # x/y 都在大图范围内：x ∈ [320+300*sin] => [20, 620]，加 1280 最宽 1900 < 1920
+    x = "320+300*sin(t/6.3)+10*sin(t*2.7)"
+    y = "180+140*sin(t/8.7+1)+7*sin(t*3.1)"
+    vf = "crop=w=%d:h=%d:x=%s:y=%s,fps=%d,format=yuv420p" % (W, H, x, y, FPS)
+    _run([
+        ff, "-y", "-hide_banner", "-loglevel", "error",
+        "-loop", "1", "-i", str(png), "-t", str(seconds),
+        "-vf", vf,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-movflags", "+faststart", str(dst),
     ])
     return dst
@@ -115,22 +173,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(Path(tempfile.gettempdir()) / "video_understanding_bench"))
     ap.add_argument("--ffmpeg", default="")
+    ap.add_argument("--skip-60s", action="store_true", help="只造卡 15 的短片")
     args = ap.parse_args()
     ff = _ffmpeg(args.ffmpeg)
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
     pngs = _hard_cut_pngs(out)
-    hard = _concat_hard_cut(ff, out, pngs)
+    hard = _concat_hard_cut(ff, out, pngs, "hard_cut.mp4")
 
     static_png = _static_png(out)
-    static = out / "static.mp4"
-    _run([
-        ff, "-y", "-hide_banner", "-loglevel", "error",
-        "-loop", "1", "-i", str(static_png), "-t", "20", "-r", str(FPS),
-        "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-        "-movflags", "+faststart", str(static),
-    ])
+    static = _loop_still(ff, static_png, 20, out / "static.mp4")
 
     one_shot = out / "one_shot.mp4"
     _run([
@@ -140,16 +193,15 @@ def main() -> int:
         "-movflags", "+faststart", str(one_shot),
     ])
 
-    hard60 = out / "hard_cut_60s.mp4"
-    _run([
-        ff, "-y", "-hide_banner", "-loglevel", "error",
-        "-stream_loop", "3", "-i", str(hard), "-t", "60",
-        "-vf", "fps=%d,format=yuv420p" % FPS,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-movflags", "+faststart", str(hard60),
-    ])
+    made = [hard, static, one_shot]
+    if not args.skip_60s:
+        # 60s 硬切：5 段循环 4 轮（19 个切点），比 -stream_loop 更贴近真实幻灯片
+        made.append(_concat_hard_cut(ff, out, pngs, "hard_cut_60s.mp4", repeats=SLIDES_60 // len(pngs)))
+        made.append(_loop_still(ff, static_png, 60, out / "static_60s.mp4", crf=23))
+        big = _big_scene_png(out)
+        made.append(_handheld(ff, big, 60, out / "handheld_60s.mp4"))
 
-    for p in (hard, static, one_shot, hard60):
+    for p in made:
         print("%-18s %8.1f KB" % (p.name, p.stat().st_size / 1024))
     print("输出目录：%s" % out)
     return 0

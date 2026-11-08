@@ -17,6 +17,7 @@ bcut-asr（SocialSisterYi）的公开协议说明；本文件是独立实现，�
 from __future__ import annotations
 
 import asyncio
+import bisect
 import hashlib
 import json
 import logging
@@ -166,6 +167,82 @@ def format_plain(text: str, max_chars: int = 2000) -> str:
     if len(body) <= limit:
         return body
     return body[: max(0, limit - 1)] + "…"
+
+
+# 每格画面最多带多少字台词（角标下面的那一行）。一格宽约 240~480 px，
+# 40 个汉字已经要换两行了，再多会盖住画面本身。
+FRAME_CAPTION_CHARS = 40
+
+
+def assign_cues_to_frames(
+    cues: list[Cue],
+    times: list[float],
+    *,
+    max_chars: int = 2000,
+    per_frame_chars: int = FRAME_CAPTION_CHARS,
+) -> list[str | None]:
+    """把逐句字幕按时间窗分给「覆盖它的那一帧」。
+
+    帧 i 覆盖 ``[times[i], times[i+1})``，最后一帧覆盖到片尾。一句话只要
+    起始时间落在某帧的窗口里，就贴到那一帧；没有台词的帧是 ``None``，
+    渲染时不占位（不画、也不改格子尺寸）。
+
+    每帧压到 ``per_frame_chars`` 字以内（超出补「…」），整批再受
+    ``max_chars`` 总预算约束，超出预算的帧直接不给台词。
+
+    Args:
+        cues: 带起止秒的字幕/转写片段。
+        times: 选中帧的时间点（秒），按时间升序。
+        max_chars: 全部台词的总字数上限（与注入文字共用
+            ``transcript_max_chars``，避免同一段话算两遍钱）。
+        per_frame_chars: 单帧字幕上限。
+
+    Returns:
+        与 ``times`` 等长的列表；没有台词的帧是 None。
+    """
+    if not times:
+        return []
+    per_limit = max(1, int(per_frame_chars or FRAME_CAPTION_CHARS))
+    ordered = sorted((float(t or 0) for t in times))
+    buckets: list[list[str]] = [[] for _ in ordered]
+    for cue in cues or []:
+        text = clean_inline(getattr(cue, "text", "") or "")
+        if not text:
+            continue
+        start = max(0.0, float(getattr(cue, "start", 0) or 0))
+        idx = bisect.bisect_right(ordered, start) - 1
+        if idx < 0:
+            idx = 0
+        buckets[idx].append(text)
+
+    joined: list[str] = []
+    for parts in buckets:
+        text = ""
+        for part in parts:
+            text = _join_words(text, part)
+        if len(text) > per_limit:
+            text = text[: max(0, per_limit - 1)] + "…"
+        joined.append(text)
+
+    budget = max(0, int(max_chars or 0))
+    used = 0
+    out: list[str | None] = []
+    for text in joined:
+        if not text:
+            out.append(None)
+            continue
+        left = budget - used
+        if left <= 0:
+            out.append(None)
+            continue
+        if len(text) > left:
+            if left < 2:
+                out.append(None)
+                continue
+            text = text[: left - 1] + "…"
+        used += len(text)
+        out.append(text)
+    return out
 
 
 def format_site_info(site: SiteVideo, max_desc: int = 400) -> str:

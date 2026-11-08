@@ -283,5 +283,107 @@ class UniformTimesTest(unittest.TestCase):
         self.assertEqual(selector._uniform_times(0.0, 6, 4.0), [])
 
 
+class GuardTest(unittest.TestCase):
+    """运动补偿 / 前景守卫 / 未来帧确认。
+
+    素材是合成的 64×36 HSV 网格：旧逻辑（只看分数 + 尖峰）在这些场景里都会
+    误切；新逻辑靠 mc、稳定背景和后续帧把切点挡掉。
+    """
+
+    FPS = 4.0
+
+    def _pan_cols(self, seed: int = 5):
+        import random
+
+        rng = random.Random(seed)
+        return [
+            [rng.choice((0, 85, 170)) for _ in range(64)] for _ in range(36)
+        ]
+
+    def _pan(self, cols, shift: int) -> bytes:
+        buf = bytearray()
+        for y in range(36):
+            for x in range(64):
+                buf += bytes([cols[y][(x + shift) % 64], 255, 255])
+        return bytes(buf)
+
+    def _bg(self) -> bytes:
+        return _hsv(170, 255, 80)
+
+    def _hand(self, rows, cols) -> bytes:
+        buf = bytearray(self._bg())
+        for y in rows:
+            for x in cols:
+                i = (y * 64 + x) * 3
+                buf[i:i + 3] = bytes([20, 200, 220])
+        return bytes(buf)
+
+    def _picker(self):
+        return selector.ScenePicker(
+            fps=self.FPS, cut_abs=16, cut_min_gap=0.5, max_frames=10
+        )
+
+    def test_whole_screen_pan_is_not_a_cut(self):
+        cols = self._pan_cols()
+        before, after = self._pan(cols, 0), self._pan(cols, 2)
+        # 同位置分数够高、尖峰也成立——旧逻辑会在这里切
+        self.assertGreaterEqual(selector.score_pair(before, after), 16.0)
+        p = self._picker()
+        for i in range(8):
+            p.push(i / self.FPS, before)
+        for i in range(8):
+            p.push(2.0 + i / self.FPS, after)
+        p.finish()
+        self.assertEqual(p.stats()["cuts"], 0)
+
+    def test_hand_covering_part_of_frame_is_not_a_cut(self):
+        bg = self._bg()
+        hand = self._hand(range(6, 24), range(16, 48))
+        p = self._picker()
+        for i in range(8):
+            p.push(i / self.FPS, bg)
+        p.push(2.0, hand)
+        p.push(2.25, hand)
+        for i in range(4):
+            p.push(2.5 + i / self.FPS, bg)
+        p.finish()
+        self.assertEqual(p.stats()["cuts"], 0)
+
+    def test_full_frame_occlusion_confirmed_by_future(self):
+        bg = self._bg()
+        big = self._hand(range(1, 34), range(0, 64))
+        # 整屏被挡住：面积太大，前景守卫不接；要靠 0.5s 后画面回来才拦得住
+        self.assertGreaterEqual(selector.score_pair(bg, big), selector.CUT_FUTURE_MIN_SCORE)
+        p = self._picker()
+        for i in range(8):
+            p.push(i / self.FPS, bg)
+        p.push(2.0, big)
+        p.push(2.25, big)
+        for i in range(4):
+            p.push(2.5 + i / self.FPS, bg)
+        p.finish()
+        self.assertEqual(p.stats()["cuts"], 0)
+
+    def test_real_cut_still_wins_with_background_model(self):
+        p = self._picker()
+        for i in range(8):
+            p.push(i / self.FPS, RED)
+        for i in range(8):
+            p.push(2.0 + i / self.FPS, GREEN)
+        p.finish()
+        self.assertEqual(p.stats()["cuts"], 1)
+        self.assertEqual([x["t"] for x in p.picks if x["via"] == "cut"], [2.0])
+
+    def test_single_flash_frame_not_a_cut(self):
+        p = self._picker()
+        for i in range(8):
+            p.push(i / self.FPS, RED)
+        p.push(2.0, WHITE)
+        for i in range(7):
+            p.push(2.25 + i / self.FPS, RED)
+        p.finish()
+        self.assertEqual(p.stats()["cuts"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
