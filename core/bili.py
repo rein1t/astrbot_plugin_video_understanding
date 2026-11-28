@@ -43,8 +43,12 @@ _QN = {"360p": 16, "480p": 32, "720p": 64, "1080p": 80}
 
 
 def _cookies_dict(text: str) -> dict[str, str]:
-    """把 `SESSDATA=xx; bili_jct=yy` 这种文本解析成 cookie 字典。"""
-    return http.parse_cookies(text)
+    """把 cookie 文本解析成字典；只贴了裸 SESSDATA 值（无 `SESSDATA=` 前缀）也认。
+
+    主人从浏览器复制 SESSDATA 时常常只复制了值本身；走 parse_cookie_text
+    会自动补上键名，避免整份 cookie 被解析成空字典、登录态直接丢掉。
+    """
+    return http.parse_cookie_text(text)
 
 
 def _extract_target(url: str) -> tuple[str | None, str | None]:

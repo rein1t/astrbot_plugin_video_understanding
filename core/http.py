@@ -33,6 +33,21 @@ class TooLarge(LinkError):
     """文件超过配置的大小上限。"""
 
 
+def normalize_cookie_text(text: str) -> str:
+    """允许只粘贴 SESSDATA 的值：没有 `=` / `;` 时自动补键名。
+
+    主人从浏览器里复制 cookie 时，经常只复制了 SESSDATA 的值（一串
+    `xxx%2Cxxx`），没有 `SESSDATA=` 前缀。这种文本直接丢给 parse_cookies
+    会被当成「没有等号」丢掉，登录态就白配了。真正的 cookie 串一定带
+    `=` 或 `;`，所以按这个特征判断即可；长度下限 20 是防止把一句
+    闲聊误当 cookie。
+    """
+    value = (text or "").strip()
+    if value and "=" not in value and ";" not in value and len(value) >= 20:
+        return "SESSDATA=" + value
+    return value
+
+
 def parse_cookies(text: str) -> dict[str, str]:
     """把 `SESSDATA=xx; bili_jct=yy` 这种文本解析成 cookie 字典。"""
     out: dict[str, str] = {}
@@ -43,6 +58,11 @@ def parse_cookies(text: str) -> dict[str, str]:
             if key and value:
                 out[key] = value
     return out
+
+
+def parse_cookie_text(text: str) -> dict[str, str]:
+    """把主人粘贴的 cookie 文本解析成字典，裸 SESSDATA 值也认。"""
+    return parse_cookies(normalize_cookie_text(text))
 
 
 def client(*, headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None,

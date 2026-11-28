@@ -382,11 +382,12 @@ def _track_url(track: dict) -> str:
 
 
 def normalize_cookie_text(text: str) -> str:
-    """允许只粘贴 SESSDATA 的值：没有 ``=`` / ``;`` 时自动补键名。"""
-    value = (text or "").strip()
-    if value and "=" not in value and ";" not in value and len(value) >= 20:
-        return "SESSDATA=" + value
-    return value
+    """允许只粘贴 SESSDATA 的值：没有 ``=`` / ``;`` 时自动补键名。
+
+    实现已下沉到 core/http.py，B 站解析器与字幕链路共用同一份规范化
+    规则；这里保留同名函数，兼容既有调用与单测。
+    """
+    return http.normalize_cookie_text(text)
 
 
 def cues_fit_duration(
@@ -444,7 +445,7 @@ async def _fetch_bili_subtitle_once(
     实测：不带 SESSDATA 时 player/v2 也返回 code 0，但 subtitles 恒为空，
     所以这里先看 cookie，省一次无意义的网络请求。
     """
-    cookies = http.parse_cookies(normalize_cookie_text(cookies_text))
+    cookies = http.parse_cookie_text(cookies_text)
     if not cookies.get("SESSDATA"):
         return None
     if not site.cid:

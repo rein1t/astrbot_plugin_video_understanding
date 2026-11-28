@@ -86,11 +86,33 @@ def describe(site: SiteVideo) -> str:
     return "｜".join(parts)
 
 
+# 解析一条链接的默认总预算（秒）。配置里的 `link_timeout` 就是这个值。
+DEFAULT_TIMEOUT = 90.0
+
+# 再小的预算也没有意义，反而会让 wait_for 立刻超时。
+_MIN_TIMEOUT = 0.2
+
+
+def link_budget(timeout: float | None) -> float:
+    """把配置里的超时归一成秒预算：非正数 / 脏值退回默认，最小 0.2 秒。
+
+    只做「归一 + 兜底」，**不封顶**：主人把 `link_timeout` 配成 90 秒，
+    整条链路（含大文件下载与 ffmpeg 合并）就该有 90 秒，不能被压回 30 秒。
+    """
+    try:
+        value = float(timeout)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return DEFAULT_TIMEOUT
+    if not 0 < value < float("inf"):  # None 走默认、0 / 负数 / NaN / inf 也走默认
+        return DEFAULT_TIMEOUT
+    return max(_MIN_TIMEOUT, value)
+
+
 async def fetch_video(
     url: str,
     *,
     cache_dir: Path,
-    timeout: float = 90.0,
+    timeout: float = DEFAULT_TIMEOUT,
     max_mb: int = 80,
     max_minutes: int = 10,
     quality: str = "480p",
@@ -100,7 +122,7 @@ async def fetch_video(
     ffmpeg: str = "",
 ) -> LinkVideo:
     """解析一个链接并下载成 mp4；失败返回 ok=False + 一句人话。"""
-    budget = max(0.2, float(timeout or 90))
+    budget = link_budget(timeout)
     try:
         site = await asyncio.wait_for(
             sites.resolve(
@@ -113,7 +135,9 @@ async def fetch_video(
                 douyin_cookies=douyin_cookies,
                 with_audio=with_audio,
                 ffmpeg=ffmpeg,
-                timeout=min(30.0, budget),
+                # 单次 HTTP 读超时与总预算对齐：配置 90 秒就真给 90 秒，
+                # 不再人为封顶 30 秒（否则大视频下载必被半路掐断）。
+                timeout=budget,
             ),
             timeout=budget,
         )

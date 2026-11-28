@@ -1010,7 +1010,14 @@ class VideoUnderstandingPlugin(star.Star):
         def remember(
             value: tuple[list[str], list[str], dict[str, str]]
         ) -> tuple[list[str], list[str], dict[str, str]]:
-            if key:
+            """把这次解析结果记进 _link_cache —— **只缓存有效结果**。
+
+            一条视频都没解析出来（全失败）时不写缓存：否则同一条消息在
+            缓存期内再也不会重试，网络抖一次这条链接就永久废掉。部分成功
+            仍然缓存（有 path 就算有效），免得已经发到群里的视频被二次转发。
+            """
+            cached_paths, cached_notes = value[0], value[1]
+            if key and (cached_paths or not cached_notes):
                 if len(self._link_cache) >= 64:
                     self._link_cache.clear()
                     self._link_sites.clear()

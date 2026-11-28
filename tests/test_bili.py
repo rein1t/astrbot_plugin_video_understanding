@@ -60,6 +60,45 @@ class ExtractTargetTest(unittest.TestCase):
         self.assertEqual({}, bili._cookies_dict(""))
 
 
+class CookieParseTest(unittest.TestCase):
+    """主人只贴裸 SESSDATA 值（没有 SESSDATA= 前缀）也必须能用。"""
+
+    BARE = "0a1b2c3d%2C1700000000%2Cabcdef0123456789%2C*01"
+
+    def test_bare_sessdata_gets_key(self) -> None:
+        self.assertEqual({"SESSDATA": self.BARE}, bili._cookies_dict(self.BARE))
+
+    def test_bare_sessdata_with_surrounding_space(self) -> None:
+        self.assertEqual(
+            {"SESSDATA": self.BARE}, bili._cookies_dict("  %s\n" % self.BARE)
+        )
+
+    def test_full_cookie_string_unchanged(self) -> None:
+        self.assertEqual(
+            {"SESSDATA": self.BARE, "bili_jct": "xyz", "buvid3": "b3"},
+            bili._cookies_dict("SESSDATA=%s; bili_jct=xyz; buvid3=b3" % self.BARE),
+        )
+
+    def test_newline_separated_cookie_string(self) -> None:
+        self.assertEqual(
+            {"SESSDATA": self.BARE, "bili_jct": "xyz"},
+            bili._cookies_dict("SESSDATA=%s\nbili_jct=xyz" % self.BARE),
+        )
+
+    def test_short_plain_text_is_not_a_cookie(self) -> None:
+        # 太短且没有等号：不猜成 SESSDATA，保持空字典（不误配登录态）。
+        self.assertEqual({}, bili._cookies_dict("随便一句话"))
+
+    def test_http_helpers_are_shared(self) -> None:
+        # 规范化规则下沉在 core/http.py，B 站解析器与字幕链路共用同一份。
+        self.assertEqual("SESSDATA=" + self.BARE, http.normalize_cookie_text(self.BARE))
+        full = "SESSDATA=%s; bili_jct=xyz" % self.BARE
+        self.assertEqual(full, http.normalize_cookie_text(full))
+        self.assertEqual("", http.normalize_cookie_text(""))
+        self.assertEqual({}, http.parse_cookie_text(""))
+        self.assertEqual({"SESSDATA": self.BARE}, http.parse_cookie_text(self.BARE))
+
+
 class PickStreamTest(unittest.TestCase):
     STREAMS = [
         {"height": 480, "codecid": 7, "bandwidth": 800},
@@ -178,6 +217,23 @@ class ResolveTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(
             any("cdn.example.com" in c for c in self.calls[before:]),
             "第二次不应再下载视频流",
+        )
+
+    async def test_bare_sessdata_cookie_reaches_request(self) -> None:
+        # 主人只贴 SESSDATA 的值（没有 SESSDATA= 前缀）时，以前会解析成空字典，
+        # 登录态直接丢掉；现在要补上键名并真正带进请求。
+        raw = "0a1b2c3d%2C1700000000%2Cabcdef0123456789%2C*01"
+        with self._patch_client(self._transport()):
+            await bili.resolve(
+                "https://www.bilibili.com/video/BV1Rp4c68EBj",
+                cache_dir=self.cache,
+                max_bytes=10 * 1024 * 1024,
+                max_seconds=600,
+                cookies_text=raw,
+            )
+        self.assertTrue(
+            any("SESSDATA=" + raw in c for c in self.cookies),
+            "裸 SESSDATA 值应补上键名后带进请求 cookie：%r" % self.cookies,
         )
 
     async def test_with_audio_downloads_audio_and_merges(self) -> None:

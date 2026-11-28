@@ -176,5 +176,71 @@ class FetchVideoTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("超时", res.note)
 
 
+class TimeoutBudgetTest(unittest.IsolatedAsyncioTestCase):
+    """`link_timeout` 必须原样生效：不能再被强行压回 30 秒。"""
+
+    async def _seen_timeout(self, **kwargs) -> float:
+        seen: dict = {}
+
+        async def fake(url, **kw):
+            seen.update(kw)
+            return SiteVideo("x.mp4", "标题", "UP", 1.0, "哔哩哔哩")
+
+        with mock.patch.object(links.sites, "resolve", new=fake):
+            res = await links.fetch_video(
+                "https://b23.tv/x",
+                cache_dir=Path(tempfile.gettempdir()),
+                **kwargs,
+            )
+        self.assertTrue(res.ok)
+        return seen["timeout"]
+
+    async def test_long_budget_is_not_capped(self) -> None:
+        # 线上配置默认 90 秒；旧实现 min(30, budget) 会把它压成 30 秒。
+        self.assertEqual(90.0, await self._seen_timeout(timeout=90))
+        self.assertEqual(120.0, await self._seen_timeout(timeout=120))
+
+    async def test_custom_budget_passes_through(self) -> None:
+        self.assertEqual(45.5, await self._seen_timeout(timeout=45.5))
+
+    async def test_default_budget_is_90(self) -> None:
+        self.assertEqual(90.0, links.DEFAULT_TIMEOUT)
+        self.assertEqual(90.0, await self._seen_timeout())
+
+    async def test_non_positive_budget_falls_back_to_default(self) -> None:
+        for value in (0, 0.0, -5, -0.1, None, "abc"):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    links.DEFAULT_TIMEOUT, await self._seen_timeout(timeout=value)
+                )
+
+    async def test_tiny_positive_budget_is_floored(self) -> None:
+        # 0.05 秒没有意义（wait_for 会立刻超时），下限 0.2 秒。
+        self.assertEqual(0.2, await self._seen_timeout(timeout=0.05))
+
+    def test_link_budget_normalizes(self) -> None:
+        self.assertEqual(90.0, links.link_budget(None))
+        self.assertEqual(90.0, links.link_budget(0))
+        self.assertEqual(90.0, links.link_budget(-1))
+        self.assertEqual(90.0, links.link_budget(float("nan")))
+        self.assertEqual(90.0, links.link_budget(float("inf")))
+        self.assertEqual(0.2, links.link_budget(0.01))
+        self.assertEqual(90.0, links.link_budget(90))
+
+    async def test_budget_is_the_outer_deadline(self) -> None:
+        """整条链路的外层预算同样是 budget：90 秒不会被等成 30 秒。"""
+
+        async def fake(url, **kw):
+            await asyncio.sleep(0.4)
+            return SiteVideo("x.mp4", "t", "a", 1.0, "哔哩哔哩")
+
+        with mock.patch.object(links.sites, "resolve", new=fake):
+            res = await links.fetch_video(
+                "https://b23.tv/x", cache_dir=Path("."), timeout=0.2
+            )
+        self.assertFalse(res.ok)
+        self.assertIn("超时", res.note)
+
+
 if __name__ == "__main__":
     unittest.main()
